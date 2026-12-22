@@ -1,0 +1,53 @@
+name: Package
+# Builds the one file of macOS or Linux and tries it from nothing. By hand only: a Mac costs ten times the minutes of Linux.
+on:
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Where to build and try it
+        type: choice
+        options: [macos-latest, ubuntu-latest]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ${{ inputs.system }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A Python that can be moved, with NumPy
+        run: |
+          python=https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            macOS-ARM64) python=$python-aarch64-apple-darwin sum=31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c
+              tag=macosx_11_0_arm64 wheel=7ca51125c76817de53473dae31ddc17213776472761bea9cca68a1a0037a4827 ;;
+            Linux-X64) python=$python-x86_64-unknown-linux-gnu sum=af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19
+              tag=manylinux_2_28_x86_64 wheel=c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe ;;
+          esac
+          cd "$RUNNER_TEMP"
+          curl -fsSLo python.tar.gz "$python-install_only_stripped.tar.gz"
+          echo "$sum  python.tar.gz" | shasum -a 256 -c
+          tar -xzf python.tar.gz
+          echo "numpy==2.5.5 --hash=sha256:$wheel" > numpy.txt
+          python/bin/python3 -m pip install -q --no-deps --only-binary :all: --platform "$tag" --require-hashes -r numpy.txt \
+            --target "$(python/bin/python3 -c 'import site; print(site.getsitepackages()[0])')"
+      - name: Build
+        run: |
+          "$RUNNER_TEMP/python/bin/python3" -B packaging/unix.py dist
+          if [ -f dist/Firmament.zip ]; then unzip -q dist/Firmament.zip -d "$RUNNER_TEMP/file"; else mkdir "$RUNNER_TEMP/file"; cp dist/Firmament.run "$RUNNER_TEMP/file"; fi
+          ls -l dist "$RUNNER_TEMP/file"
+      - name: What a person installs by hand on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends mkvtoolnix
+      - name: Try it from nothing
+        run: '"$RUNNER_TEMP/python/bin/python3" -B packaging/smoke.py "$RUNNER_TEMP"/file/* "$RUNNER_TEMP/prova"'
+      - name: Tests
+        run: FIRMAMENT_DATA="$RUNNER_TEMP/prova/dades à" "$RUNNER_TEMP/python/bin/python3" -B -m unittest discover -s tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: Firmament-${{ inputs.system }}
+          path: dist/*
+          retention-days: 7

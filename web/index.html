@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Firmament</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23060A18'/%3E%3Ccircle cx='9' cy='20' r='2' fill='%23BFD6FF'/%3E%3Ccircle cx='16' cy='10' r='3.4' fill='%23F4F2EE'/%3E%3Ccircle cx='24' cy='22' r='2.4' fill='%23FFB45C'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<a class="skip" href="#sheet">Ves al tauler</a>
+<main id="sky-area">
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <canvas id="marks" aria-hidden="true"></canvas>
+  <div id="names"></div>
+  <div id="tip" role="status" hidden></div>
+  <header id="top">
+    <a class="brand" href="#/">Firmament</a>
+    <nav id="crumbs" aria-label="On ets"></nav>
+  </header>
+  <footer id="foot">
+    <div class="seg" role="group" aria-label="Forma del cel">
+      <button id="to-cel" aria-pressed="true">Cel</button><button id="to-carta" aria-pressed="false">Carta</button>
+    </div>
+    <div id="legend">
+      <div class="scale" aria-hidden="true"><i></i></div>
+      <div class="ticks" aria-hidden="true"><span>≤80</span><span>90</span><span>95</span><span>100</span></div>
+    </div>
+    <p id="said"><span id="grey" hidden aria-hidden="true"></span><span id="count"></span></p>
+    <nav id="aids"><button id="help-btn" class="quiet" aria-haspopup="dialog">Com es llegeix</button><button id="far-btn" class="quiet">Vista de lluny</button></nav>
+  </footer>
+</main>
+<section id="plate" hidden aria-label="Calibratge"></section>
+<aside id="sheet" tabindex="-1" aria-label="Tauler"><p class="muted">Llegint els títols.</p></aside>
+<section id="far-view" hidden aria-label="Vista de lluny"></section>
+<section id="bench" hidden aria-label="Taller d’àudio"></section>
+<section id="stage" hidden aria-label="Crops"></section>
+<div id="notice" role="alert" hidden></div>
+<dialog id="dialog"></dialog>
+<div id="live" class="sr" aria-live="polite"></div>
+<script type="module" src="/js/main.js"></script>
+</body>
+</html>

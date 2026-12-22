@@ -1,0 +1,154 @@
+"""Chunked, resumable x265 / SVT-AV1 encode + final mux. Reads JOBDIR/job.json. Source is only read.
+usage: python encode.py JOBDIR          (run it detached: tools\\run_detached.cmd encode JOBDIR)
+
+Why chunks: a crash/shutdown only loses the current chunk (~15 min of film); re-run the same command to resume.
+How chunks stay frame-exact (lessons from a long film):
+  * boundaries are frame INDICES converted to half-frame times on the decoded timeline (-copyts, trim)
+  * -fps_mode passthrough: ffmpeg never duplicates/drops frames (without it the last chunk got a duplicate)
+  * every non-last chunk must contain exactly the expected number of frames, else stop
+  * A/V offset is MEASURED (first decoded pts of source vs joined video), never assumed
+"""
+import json, math, os, subprocess, sys, time
+from common import *
+
+jobdir = os.path.abspath(sys.argv[1])
+job = json.load(open(os.path.join(jobdir, "job.json"), encoding="utf-8"))
+LOG = os.path.join(jobdir, "encode.log")
+src, out = job["source"], job["output"]
+cdir = os.path.join(jobdir, "chunks"); os.makedirs(cdir, exist_ok=True)
+
+vi = video_info(src)
+fps, fdur, s0 = vi["fps"], vi["fdur"], vi["first_pts"]
+nc = round(job.get("chunk_minutes", 15) * 60 * fps)               # frames per chunk
+nchunks = max(1, math.ceil((vi["duration"] - s0) * fps / nc))
+T = lambda k: s0 + (k * nc - 0.5) * fdur                           # half-frame boundary before frame index k*nc
+log(f"Source {os.path.basename(src)}: {fps:.3f} fps, first frame {s0:.3f}s, {nchunks} chunks x {nc} frames", LOG)
+
+hdr = hdr_info(src)
+enc = encoder_of(job)
+preset = job.get("preset", DEFAULT_PRESET[enc])
+w = int(job["crop"].split(":")[0]) if job.get("crop") else vi["width"]
+ffmpeg, vargs = encoder_args(enc, profile_params(job), job.get("crf", 23), preset, hdr, w, job.get("film_grain", 0))
+log(f"Colour: HDR10, MaxCLL/MaxFALL {hdr['maxcll']}/{hdr['maxfall']}" if hdr else "Colour: SDR -> BT.709 tags", LOG)
+if hdr and hdr["dovi"]:
+    log("Dolby Vision in source: its RPU is re-injected after the join (profile 8.1, x265 only)", LOG)
+log(f"Encoder {enc}, profile {job.get('profile', 'film')} CRF {job.get('crf', 23)} preset {preset}", LOG)
+if job.get("film_grain"):
+    log(f"NOTE: film grain synthesis {job['film_grain']} ON (adds synthetic grain: only if the user asked for it)", LOG)
+
+# --- Chunks are only reusable with the settings that made them: fingerprint in chunks\params.json ---
+fp = dict(source=os.path.basename(src), crop=job.get("crop"), extra_vf=job.get("extra_vf", ""), frames_per_chunk=nc,
+          video_args=vargs)
+fpf = os.path.join(cdir, "params.json")
+if os.path.exists(fpf):
+    old = json.load(open(fpf, encoding="utf-8"))
+    if old != fp:
+        for key in fp:
+            if old.get(key) != fp[key]:
+                log(f"  {key}: chunks made with {old.get(key)!r}, job now asks {fp[key]!r}", LOG)
+        log("ERROR: the existing chunks were encoded with other settings (above). Recycle chunks\\ to encode again "
+            "with the new ones, or restore job.json to keep them.", LOG); sys.exit(1)
+else:
+    if any(f.startswith("chunk_") and not f.endswith(".tmp.mkv") for f in os.listdir(cdir)):
+        log("NOTE: chunks without params.json (made before this check): assumed to match the current job.json", LOG)
+    json.dump(fp, open(fpf, "w", encoding="utf-8"), indent=1)
+
+chunks = []
+for k in range(nchunks):
+    name = os.path.join(cdir, f"chunk_{k:03d}.mkv"); chunks.append(name)
+    if os.path.exists(name):
+        continue
+    last = k == nchunks - 1
+    trim = (f"trim=start={T(k):.4f}" if k else "trim=start=0") + ("" if last else f":end={T(k + 1):.4f}")
+    vf = f"{trim},setpts=PTS-STARTPTS" + (f",crop={job['crop']}" if job.get("crop") else "") + job.get("extra_vf", "")
+    seek = ["-ss", f"{max(0.0, T(k) - 10):.3f}"] if k else []
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-stats", "-progress", os.path.join(cdir, "progress.txt"),
+           "-copyts", *seek, "-i", src,
+           "-map", "0:v:0", "-an", "-sn", "-dn", "-map_chapters", "-1", "-vf", vf, "-fps_mode", "passthrough",
+           *([] if last else ["-frames:v", str(nc)]),
+           *vargs, "-y", name + ".tmp.mkv"]
+    log(f"Chunk {k + 1}/{nchunks}: frames {k * nc}-{'end' if last else (k + 1) * nc - 1}", LOG)
+    t0 = time.time()
+    if subprocess.run(cmd).returncode != 0:
+        log(f"ERROR: ffmpeg failed on chunk {k}", LOG); sys.exit(1)
+    try:
+        n = count_packets(name + ".tmp.mkv")
+    except RuntimeError:   # ffmpeg exits 0 with no frame to encode and leaves an MKV ffprobe can't read
+        if not (last and k):
+            raise
+        n = 0
+    if last and n == 0 and k:   # the container duration (audio) ran past the last video frame: no such chunk
+        os.remove(name + ".tmp.mkv"); chunks.pop(); nchunks -= 1
+        log(f"Chunk {k + 1} is empty (the video ends at the previous chunk): dropped", LOG)
+        break
+    if not last and n != nc:
+        log(f"ERROR: chunk {k} has {n} frames, expected {nc}. Investigate before continuing.", LOG); sys.exit(1)
+    os.replace(name + ".tmp.mkv", name)
+    log(f"Chunk {k + 1} OK: {n} frames in {(time.time() - t0) / 60:.1f} min ({n / (time.time() - t0):.1f} fps)", LOG)
+
+# --- Join ---
+video = os.path.join(jobdir, "video_joined.mkv")
+r = run([MKVMERGE, "-q", "-o", video, chunks[0]] + [f"+{c}" for c in chunks[1:]], check=False)
+total = count_packets(video) if r.returncode < 2 else -1
+expected = (len(chunks) - 1) * nc + count_packets(chunks[-1])
+log(f"Joined video: {total} frames", LOG)
+if total != expected:
+    log(f"ERROR: join failed or lost frames (chunks hold {expected}): {r.stdout[-500:]}", LOG); sys.exit(1)
+
+# --- Dolby Vision: the source RPU (profile 8.1) re-injected into the joined x265 stream ---
+# RPUs are per source PACKET; leading packets that decode to no frame (open-GOP start: a UHD film 3) have one too, so
+# the first (RPUs - encoded frames) are dropped. verify.py checks the result (count + L1 vs luma alignment at lag 0).
+dv = bool(hdr and hdr["dovi"] and enc == "x265" and job.get("dolby_vision", True))
+if hdr and hdr["dovi"] and not dv:
+    log("NOTE: source has Dolby Vision, this encode keeps HDR10 only"
+        + (" (no DV injection for SVT-AV1)" if enc != "x265" else " (job dolby_vision=false)"), LOG)
+if dv:
+    vdv = os.path.join(jobdir, "video_dv.mkv")
+    # older than a chunk = made from a previous encode (chunks redone at another CRF): inject again
+    if not os.path.exists(vdv) or os.path.getmtime(vdv) < max(map(os.path.getmtime, chunks)):
+        rpu =os.path.join(jobdir, "dv_rpu.bin")
+        if not os.path.exists(rpu):
+            log("Dolby Vision: extracting the source RPU -> profile 8.1"
+                + (", L5 active area offsets 0 (letterbox cropped)" if job.get("crop") else ""), LOG)
+            dovi_extract(src, rpu + ".tmp", crop=bool(job.get("crop")))
+            os.replace(rpu + ".tmp", rpu)
+        n_rpu, _ = dovi_summary(rpu)
+        lead = n_rpu - total
+        log(f"Dolby Vision: source RPU {n_rpu} frames, encode {total} frames -> drop the first {lead}", LOG)
+        if not 0 <= lead <= 8:
+            log("ERROR: RPU/frame count mismatch not explained by leading undecodable packets. Investigate.", LOG); sys.exit(1)
+        rpu_use = rpu
+        if lead:
+            rpu_use = os.path.join(jobdir, "dv_rpu_trim.bin")
+            ed = os.path.join(jobdir, "dv_edit.json")
+            json.dump({"remove": [f"0-{lead - 1}"]}, open(ed, "w", encoding="utf-8"))
+            run([DOVI_TOOL, "editor", "-i", rpu, "-j", ed, "-o", rpu_use])
+        hevc, hevc_dv = os.path.join(jobdir, "video_joined.hevc"), os.path.join(jobdir, "video_dv.hevc")
+        run([MKVEXTRACT, video, "tracks", f"0:{hevc}"])
+        run([DOVI_TOOL, "inject-rpu", "-i", hevc, "--rpu-in", rpu_use, "-o", hevc_dv])
+        r = run([MKVMERGE, "-q", "-o", vdv + ".tmp.mkv", "--default-duration", f"0:{vi['fps_str']}p", hevc_dv], check=False)
+        if r.returncode >= 2 or count_packets(vdv + ".tmp.mkv") != total:
+            log(f"ERROR: DV remux failed or frame count changed: {r.stdout[-500:]}", LOG); sys.exit(1)
+        os.replace(vdv + ".tmp.mkv", vdv)
+        os.remove(hevc); os.remove(hevc_dv)
+        log(f"Dolby Vision: RPU injected -> {os.path.basename(vdv)}", LOG)
+    video = vdv
+
+# --- Measured A/V offset: first decoded frame of the output must sit at the source's first decoded pts ---
+j0 = video_info(video)["first_pts"]
+off_ms = round((s0 - j0) * 1000)
+log(f"First frame pts: source {s0:.3f}s, encode {j0:.3f}s -> mkvmerge --sync 0:{off_ms}", LOG)
+
+# --- Final mux: video from the encode, everything else from the source (job decides which tracks) ---
+# mkvmerge_extra: options + extra files appended after the source (e.g. FLAC from audio_flac.py, --track-order)
+cmd = [MKVMERGE, "-o", out, "--language", f"0:{job.get('video_language', vi['lang'])}", "--default-track-flag", "0:yes",
+       *(["--sync", f"0:{off_ms}"] if off_ms else []),
+       *mkvmerge_color(hdr),
+       video, *job.get("mkvmerge_source_args", ["--no-video"]), src, *job.get("mkvmerge_extra", [])]
+r = run(cmd, check=False)
+if r.returncode >= 2:
+    log(f"ERROR mkvmerge: {r.stdout[-800:]}", LOG); sys.exit(1)
+json.dump(dict(chunks=[os.path.basename(c) for c in chunks], frames_per_chunk=nc, sync_ms=off_ms, total_frames=total, dolby_vision=dv,
+               boundaries_s=[T(k) for k in range(1, nchunks)]),
+          open(os.path.join(jobdir, "encode_state.json"), "w", encoding="utf-8"), indent=1)
+log(f"DONE: {out}  ->  now run: python verify.py {jobdir}", LOG)

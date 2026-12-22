@@ -1,0 +1,195 @@
+// New title: pick a source, then the decisions that belong to a person. Proposals follow the workspace's naming standard.
+import { h, num, size, day, span, state, notice, words } from '../ui.js';
+import { get, post, run, id } from '../api.js';
+import { go, verb } from './cua.js';
+import { outline, surveyed, shared, follower, differences, presence, ranges } from './serie.js';
+
+const E = encodeURIComponent;
+export const fps = v => num(v, Number.isInteger(+v.toFixed(3)) ? 0 : 3);
+export const LANGS = [['cat', 'Català'], ['spa', 'Castellano'], ['es-419', 'Latino'], ['eng', 'English'], ['jpn', '日本語'], ['eus', 'Euskara'], ['glg', 'Galego'], ['fra', 'Français'], ['ita', 'Italiano'], ['deu', 'Deutsch'], ['por', 'Português'], ['kor', '한국어'], ['zho', '中文']];
+export const PROFILES = [
+  ['film', 'Pel·lícula amb gra', 'calibrat.'], ['digital', 'Imatge real neta', 'punt de partida, sense calibrar.'],
+  ['anim2d', 'Anime i dibuixos', 'calibrat.'], ['anim3d', 'Animació 3D', 'calibrat.'],
+];
+
+// ---- track proposals ----
+const LANG = { cat: ['Català', 'Forçats', 'Complets', 'Comentaris'], spa: ['Castellano', 'Forzados', 'Completos', 'Comentarios'], 'es-419': ['Latino', 'Forzados', 'Completos', 'Comentarios'], eng: ['English', 'Forced', 'Full', 'Commentary'], jpn: ['日本語', 'Forced', 'Full', 'Commentary'], glg: ['Galego', 'Forzados', 'Completos', 'Comentarios'] };
+/** The words for a track in its own language; English ones after its name where we have no others. */
+const own = l => LANG[l] ?? (LANGS.some(([k]) => k === l) ? [LANGS.find(([k]) => k === l)[1], 'Forced', 'Full', 'Commentary'] : null);
+const ALIAS = { ca: 'cat', es: 'spa', en: 'eng', ja: 'jpn', 'es-ES': 'spa', 'es-MX': 'es-419' };
+const lang = l => ALIAS[l] ?? l ?? 'und';
+function codec(c = '') {
+  if (/E-AC-3/i.test(c)) return /atmos/i.test(c) ? 'DD+ Atmos' : 'DD+';
+  if (/AC-3/i.test(c)) return 'DD';
+  if (/TrueHD/i.test(c)) return /atmos/i.test(c) ? 'TrueHD Atmos' : 'TrueHD';
+  if (/DTS-HD Master/i.test(c)) return 'DTS-HD MA'; if (/DTS-HD High/i.test(c)) return 'DTS-HD HRA'; if (/DTS:X/i.test(c)) return 'DTS:X'; if (/DTS/i.test(c)) return 'DTS';
+  if (/PCM/i.test(c)) return 'LPCM'; if (/PGS/i.test(c)) return 'PGS'; if (/SRT|SubRip/i.test(c)) return 'SRT'; if (/ASS|SSA|SubStation/i.test(c)) return 'ASS';
+  return /^(FLAC|AAC|Opus|MP3)/i.exec(c)?.[1].toUpperCase().replace('OPUS', 'Opus') ?? c;
+}
+const chan = n => ({ 1: '1.0', 2: '2.0', 3: '2.1', 6: '5.1', 7: '6.1', 8: '7.1' })[n] ?? (n ? String(n) : '');
+export function nameOf(t) {
+  const L = own(lang(t.language)); if (!L) return t.name ?? '';
+  if (t.type === 'audio') return [t.commentary ? L[3] : L[0], codec(t.codec), chan(t.channels)].filter(Boolean).join(' ');
+  return `${t.commentary ? L[3] : L[0]} ${t.hi ? 'SDH' : t.forced ? L[1] : L[2]} (${codec(t.codec)})`;
+}
+/** Tracks with a proposed name, flags, order and, when one is dropped, the reason. */
+export function propose(tracks) {
+  const rank = t => { const i = ['cat', 'spa'].indexOf(lang(t.language)); return i >= 0 ? i : t.original ? 2 : 3; };
+  const out = tracks.filter(t => t.type !== 'video').map(t => { const said = t.words ?? t.name ?? ''; return { ...t, was: t.was ?? t.name, language: lang(t.language), forced: t.forced || (t.type === 'subtitles' && /for[cçz]|forced/i.test(said)), hi: t.hi || /\bSDH\b/i.test(said), commentary: t.commentary || /comment|comenta/i.test(said), keep: true, default: false }; });
+  for (const t of out) {
+    t.name = nameOf(t);
+    if (t.language === 'und') t.why = 'Idioma sense identificar. Escolta-la i tria.';
+    if (t.type === 'subtitles' && codec(t.codec) === 'PGS') {
+      const twins = out.filter(o => o !== t && o.type === 'subtitles' && codec(o.codec) === 'SRT' && o.language === t.language && o.forced === t.forced && o.hi === t.hi && o.commentary === t.commentary);
+      if (twins.some(o => t.events && o.events && Math.abs(t.events / o.events - 2) < .35)) { t.keep = false; t.why = 'Es treu: ja hi ha el mateix subtítol en SRT.'; }
+      else if (twins.length) t.why = 'Potser és el mateix que el SRT, però no quadra o no es pot comptar. Compara-ho.';
+    }
+  }
+  const audio = out.filter(t => t.type === 'audio').sort((a, b) => a.commentary - b.commentary || rank(a) - rank(b));
+  const kind = t => t.commentary ? 3 : t.forced ? 0 : t.hi ? 2 : 1, subs = out.filter(t => t.type === 'subtitles').sort((a, b) => kind(a) - kind(b) || rank(a) - rank(b));
+  const main = audio.find(t => !t.commentary && t.language !== 'und'); if (main) main.default = true;
+  const f = subs.find(t => t.keep && t.forced && t.language === main?.language); if (f) f.default = true;
+  return [...audio, ...subs];
+}
+
+const FLAGS = { audio: [['default', 'Per defecte'], ['original', 'Original'], null, ['commentary', 'Comentaris']], subtitles: [['default', 'Per defecte'], ['forced', 'Forçats'], ['hi', 'SDH'], ['commentary', 'Comentaris']] };
+/** The tracks of a file, audio and subtitles apart: what each one is called, how it is marked and in which order they go. */
+export function trackTable(tracks, onchange, first) {
+  const box = h('div'), focus = k => { const el = box.querySelector(`[data-k="${k}"]`); (el?.disabled ? el.parentNode.querySelector('button:not(:disabled)') : el)?.focus({ preventScroll: true }); };
+  const draw = () => { const act = document.activeElement, k = box.contains(act) ? act.dataset.k : null; box.replaceChildren(...['audio', 'subtitles'].filter(x => tracks.some(t => t.type === x)).flatMap(x => [table(x), first && x === 'audio' && !tracks.some(t => t.type === x && t.keep && t.original) ? h('p.muted.small.unmarked', 'Cap pista marcada com a original. La font no ho diu: marca-la tu si ho saps.') : null]).filter(Boolean)); if (k) focus(k); };
+  const row = t => {
+    const i = tracks.indexOf(t), k = c => `${t.tid}:${c}`, what = t.name || `pista ${t.tid}`;
+    const upd = (key, v, rename) => { t[key] = v; if (key === 'default' && v) tracks.forEach(o => { if (o !== t && o.type === t.type) o.default = false; }); if (rename) t.name = nameOf(t); draw(); onchange?.(t); };
+    const move = (d, c) => { const j = i + d; if (tracks[j]?.type !== t.type) return; [tracks[i], tracks[j]] = [tracks[j], tracks[i]]; draw(); onchange?.(); focus(k(c)); };
+    const tick = (key, l, rename) => h('label.flag', h('input', { type: 'checkbox', checked: !!t[key], 'data-k': k(key), 'aria-label': `${l}: ${what}`, onchange: e => upd(key, e.target.checked, rename) }), h('span', l));
+    return h('tr', { class: t.keep ? null : 'off' }, h('td', tick('keep', 'Conserva')),
+      h('td', h('input', { type: 'text', value: t.name, 'data-k': k('name'), 'aria-label': `Nom de la pista ${t.tid}`, onchange: e => { t.name = e.target.value; onchange?.(t); } }), h('div.muted.small', `Ara: ${t.was || 'sense nom'}. ${t.codec}${t.kbps ? `, ${num(t.kbps)} kb/s` : ''}`), t.why ? h('div.small', { style: { color: 'var(--warm)' } }, t.why) : null),
+      h('td', h('select.lang', { 'data-k': k('language'), 'aria-label': `Idioma: ${what}`, onchange: e => { t.why = null; upd('language', e.target.value, true); } }, t.language === 'und' ? h('option', { value: 'und', selected: true }, 'Tria’l') : null, [...LANGS, ...(t.language === 'und' || LANGS.some(l => l[0] === t.language) ? [] : [[t.language, t.language]])].map(([v, n]) => h('option', { value: v, selected: v === t.language }, n)))),
+      FLAGS[t.type].map(f => h('td.mark', f ? tick(f[0], f[1], f[0] !== 'default' && f[0] !== 'original') : null)),
+      h('td.order', tracks.filter(o => o.type === t.type).length < 2 ? null : [['up', 'Puja', 'M3 10l5-5 5 5', -1], ['down', 'Baixa', 'M3 6l5 5 5-5', 1]].map(([c, l, p, d]) => h('button.mini', { type: 'button', 'data-k': k(c), 'aria-label': `${l}: ${what}`, title: l, disabled: tracks[i + d]?.type !== t.type, onclick: () => move(d, c) }, h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: p, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))))));
+  };
+  const table = type => h('table.tracks', h('colgroup', ['c-keep', '', 'c-lang', 'c-mark', 'c-mark', 'c-mark', 'c-mark', 'c-order'].map(c => h('col', { class: c || null }))),
+    h('thead', h('tr', [h('th', { scope: 'col' }, 'Conserva'), h('th.kind', { scope: 'col' }, type === 'audio' ? 'Àudio' : 'Subtítols'), h('th', { scope: 'col' }, 'Idioma'), FLAGS[type].map(f => f ? h('th.mark', { scope: 'col' }, f[1]) : h('td')), tracks.filter(t => t.type === type).length < 2 ? h('td') : h('th.order', { scope: 'col' }, 'Ordre')])), h('tbody', tracks.filter(t => t.type === type).map(row)));
+  draw(); return Object.assign(box, { draw });
+}
+
+// ---- screens ----
+/** A release file name, read as a person would: title, episode, and the technical tags apart. */
+export function readable(path) {
+  const base = path.split('/').pop().replace(/\.[^.]+$/, ''), tags = [...base.matchAll(/\[([^\]]+)\]/g)].map(m => m[1]).filter(t => !/^tmdbid/i.test(t)), plain = base.replace(/\s*\[[^\]]*\]/g, ' ').replace(/\s+-\s*$|-\w+$/, '').replace(/\s+/g, ' ').trim();
+  const ep = /S\d+E\d+/i.exec(plain)?.[0].toUpperCase(), title = (ep ? plain.slice(0, plain.search(/S\d+E\d+/i)) : plain).replace(/[\s-]+$/, ''), rest = ep ? plain.slice(plain.search(/S\d+E\d+/i) + ep.length).replace(/^[\s-]+/, '') : '';
+  return { title: title || (ep ? [ep, rest].filter(Boolean).join(' ') : plain), ep: title ? ep : null, rest, tags: tags.join(', ') };
+}
+export function sourceList(list, hrefOf, usedText, whole, onopen) {
+  const rows = h('div'), q = h('input', { type: 'search', placeholder: 'Cerca una font', 'aria-label': 'Cerca una font', oninput: () => draw() }), open = new Set();
+  const when = x => x.profile ? 9e9 : x.mtime;                             // a copy from the NAS keeps its old date, but it has just come
+  /** Inside a folder a file is one line; its tags only show when they are not the usual ones there. */
+  const row = (x, usual) => { const n = readable(x.name), inside = usual != null; return h('li' + (inside ? '.short' : ''), h('a.item.src', { href: hrefOf(x), title: x.name }, h('span.name', inside && n.ep ? [n.ep, n.rest ? h('span.muted', ` ${n.rest}`) : null] : [n.title, n.ep ? h('span.muted', ` ${n.ep}`) : null]), h('span.muted.small.cut', [x.profile && !inside ? 'Del NAS' : null, inside && n.tags !== usual ? n.tags : null, size(x.size), inside || x.profile ? null : day(x.mtime), inside ? null : n.tags].filter(Boolean).join(', ')), x.copying ? h('span.small', state('warn', 'Encara s’està copiant')) : null)); };
+  const called = p => { const n = readable((p.l.find(x => readable(x.name).ep) ?? p.l[0]).name); return /^S\d+E\d+/i.test(n.title) ? p.d.split('/').pop() : n.title; };
+  const usual = l => { const by = new Map(); for (const x of l) { const t = readable(x.name).tags; by.set(t, (by.get(t) ?? 0) + 1); } return [...by].sort((a, b) => b[1] - a[1])[0][0]; };
+  /** What is in a folder: «Temporada 1, 23 episodis; temporada 2, 12 episodis; 1 fitxer solt». */
+  const holds = l => {
+    const by = new Map(); let loose = 0; for (const x of l) { const s = /S(\d+)E\d+/i.exec(readable(x.name).ep ?? readable(x.name).title)?.[1]; s ? by.set(+s, (by.get(+s) ?? 0) + 1) : loose++; }
+    const eps = n => `${num(n)} ${n === 1 ? 'episodi' : 'episodis'}`; if (!by.size) return `${num(l.length)} fitxers`;
+    return [by.size === 1 ? eps([...by][0][1]) : `${num(by.size)} temporades, ${words([...by].sort((a, b) => a[0] - b[0]).map(e => num(e[1])))} episodis`, loose ? `${num(loose)} ${loose === 1 ? 'fitxer' : 'fitxers'} de més` : null].filter(Boolean).join(', ');
+  };
+  const block = xs => {
+    const dirs = new Map(); for (const x of xs) { const d = x.name.includes('/') ? x.name.slice(0, x.name.lastIndexOf('/')) : ''; (dirs.get(d) ?? dirs.set(d, []).get(d)).push(x); }
+    const parts = [...dirs].flatMap(([d, l]) => d && l.length > 1 ? [{ t: Math.max(...l.map(when)), d, l }] : l.map(x => ({ t: when(x), x }))).sort((a, b) => b.t - a.t);
+    return h('ul.list', parts.map(p => p.x ? row(p.x) : h('li', h('details', { open: open.has(p.d) || !!q.value, ontoggle: e => { e.target.open ? open.add(p.d) : open.delete(p.d); onopen?.(e.target.open ? p.l : null); } }, h('summary.item', h('span.name', called(p)), h('span.muted.small', [p.l.some(x => x.profile) ? 'Del NAS' : null, holds(p.l), size(p.l.reduce((a, x) => a + x.size, 0)), usual(p.l), p.d === called(p) ? null : `carpeta ${p.d}`].filter(Boolean).join(', '))), whole?.(p.l), h('ul.list.in', [...p.l].sort((a, b) => !readable(a.name).ep - !readable(b.name).ep).map((u => x => row(x, u))(usual(p.l))))))));
+  };
+  const draw = () => {
+    const f = list.filter(x => x.name.toLowerCase().includes(q.value.toLowerCase())), fresh = f.filter(x => !x.titleId), used = f.filter(x => x.titleId);
+    rows.replaceChildren(...[fresh.length ? block(fresh) : h('p.muted', q.value ? `Cap font nova amb «${q.value}».` : 'Totes les fonts d’entrada ja tenen un títol. Copia-hi un remux nou i surt aquí.'),
+      used.length ? h('details.used', { open: !!q.value }, h('summary', `${usedText} (${num(used.length)})`), block(used)) : null].filter(Boolean));
+  };
+  draw(); return [h('div', { style: { margin: '18px 0 14px' } }, q), rows];
+}
+/** The name of a release, or the end of it, as ours: what the video becomes, and the group. */
+export const renamed = s => s.replace(/\[Remux-(\d+p)\]/i, '[Bluray-$1]').replace(/\[(?:8|10)-?bits?\]/i, '').replace(/\[(AVC|HEVC|VC-?1|[xh]\.?26[45])[^\]]*\]/i, '[x265 10bit]').replace(/\b(AVC|HEVC|VC-?1|[xh]\.?26[45])(?=(-\w+)?$)/i, 'x265').replace(/(?<=\]|x265)-\w+$/, '') + '-Ryodan';
+/** The folder that is open, in the sky: its episodes in order, and the holes. */
+function preview(app, l) {
+  const eps = l?.map(x => readable(x.name).ep ?? /^S\d+E\d+/i.exec(readable(x.name).title)?.[0]).filter(Boolean) ?? [], by = Map.groupBy(eps, e => e.split('E')[0]);
+  app.season(eps.length > 1 ? { key: 'nou', name: readable(l[0].name).title, turns: [...by].sort().flatMap(([, x]) => outline(x)) } : null);
+}
+export async function nou(sourceId, poll, app) {
+  const list = await get('/sources'), s = sourceId && list.find(x => x.id === sourceId);
+  if (!s) return [h('h1', 'Nou títol'), h('p.muted', list.length ? 'Tria una font d’entrada. Les més noves, primer.' : 'No hi ha cap font a entrada. Copia-hi un remux.'), list.length ? sourceList(list, x => x.titleId ? `#/t/${E(x.titleId)}` : `#/nou/${E(x.id)}`, 'Ja tenen un títol', l => l[0].titleId ? null : h('div.actions.whole', h('a.btn.main', { href: `#/serie/${E(l[0].id)}` }, 'Prepara la sèrie'), h('span.muted.small', 'o tria un sol episodi')), l => preview(app, l)) : null];
+  const base = s.name.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''), film = /^(.*?\(\d{4}\))/.exec(base)?.[1] ?? base;
+  const name = h('input', { type: 'text', value: film, required: true }), out = h('input', { type: 'text', required: true, value: renamed(base) + '.mkv' });
+  const btn = h('button.btn.main', { disabled: s.copying }, 'Crea’l i analitza la font'), info = h('p.muted', 'Llegint les pistes.');
+  get(`/sources/${id(s.id)}/probe`).then(p => { info.textContent = `${p.width}×${p.height}, ${fps(p.fps)} fps, ${span(p.duration)}${p.dovi ? ', Dolby Vision' : ''}${p.hdr ? ', HDR' : ''}. ${num(p.tracks.filter(t => t.type === 'audio').length)} àudios i ${num(p.tracks.filter(t => t.type === 'subtitles').length)} subtítols.`; }).catch(e => { info.textContent = e.message; });
+  return [h('h1', readable(s.name).title), h('p.muted.small', { style: { 'overflow-wrap': 'anywhere' } }, s.name), info, s.copying ? h('p.note.warn', 'Encara s’està copiant. Espera que la mida s’estabilitzi.') : null,
+    h('form.fields', { onsubmit: async e => { e.preventDefault(); btn.disabled = true; try { const r = await post('/titles', { sourceId: s.id, name: name.value.trim(), output: out.value.trim() }); await run(r.id, 'analyze').catch(x => notice(x.message, 12000)); await poll(); location.hash = `#/t/${E(r.id)}`; } catch (x) { notice(x.message, 12000); btn.disabled = false; } } },
+      h('label', h('span', 'Nom de la carpeta de feina'), name), h('label', h('span', 'Nom del fitxer final, a sortida'), out), h('p.muted.small', 'La font no es toca. Si ja hi ha un fitxer amb aquest nom, no se’n sobreescriu cap.'), h('div.actions', btn, h('a.btn', { href: '#/nou' }, 'Tria una altra font')))];
+}
+
+/** What was saved before wins over the proposal. Null when job.json has no tracks from this form. */
+export function saved(config, tracks) {
+  const a = [...config?.mkvmerge_source_args ?? [], ...config?.mkvmerge_extra ?? []], at = k => a[a.indexOf(k) + 1]; if (!a.includes('--track-order')) return null;
+  const only = t => { const k = t.type === 'audio' ? '--audio-tracks' : '--subtitle-tracks'; return a.includes(k) ? at(k).split(',').includes(String(t.tid)) : null; };
+  const order = at('--track-order').split(',').filter(x => x.startsWith('1:')).map(x => +x.slice(2)), FLAG = { '--default-track-flag': 'default', '--forced-display-flag': 'forced', '--hearing-impaired-flag': 'hi', '--commentary-flag': 'commentary', '--original-flag': 'original' };
+  const out = tracks.filter(t => t.type !== 'video').map(t => ({ ...t, was: t.was ?? t.name, language: lang(t.language), keep: order.includes(t.tid) && !a.includes(t.type === 'audio' ? '--no-audio' : '--no-subtitles') && (only(t) ?? true) })), by = new Map(out.map(t => [t.tid, t]));
+  a.forEach((k, i) => {
+    const m = /^(\d+):(.*)$/s.exec(a[i + 1] ?? ''), t = m && by.get(+m[1]); if (!t) return;
+    if (k === '--language') t.language = m[2]; else if (k === '--track-name') t.name = m[2]; else if (FLAG[k]) t[FLAG[k]] = /^(1|yes)$/.test(m[2]);
+  });
+  const place = t => t.keep ? order.indexOf(t.tid) : 1e6;
+  return out.sort((x, y) => (x.type === 'subtitles') - (y.type === 'subtitles') || place(x) - place(y));
+}
+
+/** What analyze.py found, as facts a person can act on. Anything it flags and we do not know is shown as it came. */
+export function findings(text) {
+  const out = [], add = (k, v, kind = 'fact', what) => out.push({ k, v, kind, what }), m = r => r.exec(text);
+  const crop = m(/consistent crop: (\d+):(\d+):(\d+):(\d+)/), bad = /crop NOT consistent/.test(text), v = m(/== Video: (\S+) (\d+)x(\d+) (\S+) ([\d.]+) fps/), i = m(/== Interlacing: (\d+)\/(\d+) .*-> (.*)/), g = m(/== Grain PSNR.*?: ([\d.]+(?:, [\d.]+)*) dB -> (.+?) grain/), d = m(/== Darkness .*?median YAVG (\d+) \| <60: ([\d.]+)%/), hdr = m(/HDR10: mastering \S+ nits, MaxCLL\/MaxFALL (\S+),/);
+  if (v) add('Vídeo', `${v[2]}×${v[3]}, ${fps(+v[5])} fps, ${/10/.test(v[4]) ? '10' : '8'} bits`);
+  if (bad) add('Retall', 'No és igual a tota la pel·lícula', 'warn', 'Mira-la en uns quants punts i escriu el retall més gran.'); else if (crop) add('Retall', v && crop[1] === v[2] && crop[2] === v[3] ? 'Cap: la imatge omple tot el quadre' : `${crop[1]}×${crop[2]}, igual en tots els punts`, 'ok');
+  if (i) { const f = +i[1] / +i[2]; /NEEDED/.test(i[3]) ? add('Entrellaçat', `${num(f * 100)} % dels frames`, 'bad', 'Aquest flux no desentrellaça. No l’encodis així: revisa la font o busca’n una de progressiva.') : add('Entrellaçat', 'No, és progressiva', 'ok'); }
+  if (/HDR=True/.test(text)) add('HDR', hdr ? `${/DOLBY VISION present/.test(text) ? 'Dolby Vision i ' : ''}HDR10, MaxCLL i MaxFALL ${hdr[1]}` : 'Sí. Es conserva'); else if (/HDR=False/.test(text)) add('HDR', 'No, és SDR');
+  if (g) add('Gra', { heavy: 'Molt', strong: 'Molt', medium: 'Moderat', moderate: 'Moderat', light: 'Poc', low: 'Poc', little: 'Poc', no: 'Gens' }[g[2].split(/[\s/]/)[0].toLowerCase()] ?? g[2]);
+  if (d) add('Foscor', `${d[2]} % d’escenes fosques`);
+  const sus = [...text.matchAll(/^\s+(.+?): SUSPECT (.+)$/gm)]; if (/== Source defects/.test(text)) sus.length ? sus.forEach(x => add('Possible defecte', `${x[1]}: ${x[2]}`, 'warn', 'És un indici. Confirma-ho mirant crops abans de corregir res.')) : /no suspect/.test(text) && add('Defectes', 'Cap indici', 'ok');
+  return out;
+}
+
+/** The log of the last finished analysis. */
+export const analysisLog = d => { const r = d.runs.find(x => ['analyze', 'survey'].includes(x.tool) && x.code === 0); return r && d.logs.find(l => l.name === r.log); };
+
+export async function decisions(t, poll, app) {
+  const many = t.kind === 'series', [d, more] = await Promise.all([get(`/titles/${id(t.id)}`), many ? get(`/titles/${id(t.id)}/episodes`) : get('/sources')]), s = !many && more.find(x => x.titleId === t.id), head = [h('h1', 'Decisions'), h('p.muted', h('a', { href: `#/t/${E(t.id)}` }, t.name))];
+  if (many && t.episodes.length) return [...head, h('p.note', 'La sèrie ja ha començat: tots els episodis han de seguir les mateixes decisions, i ja no es poden canviar.')];
+  if (many ? !more.groups.length : !s) return [...head, h('p.note.bad', many ? 'Els episodis d’aquesta sèrie ja no són a entrada. Torna’ls a copiar per decidir-ne les pistes.' : 'La font d’aquest títol ja no és a entrada. Torna-la a copiar per decidir-ne les pistes.')];
+  const config = (many ? d.config.job : d.config) ?? {}, analysis = analysisLog(d), text = analysis && await get(`/logs/${id(analysis.id)}`).then(r => r.text.trim(), e => e), read = typeof text === 'string', survey = many && read ? surveyed(text) : null;
+  // One table of tracks for a film, or one for each group of episodes that have the same ones.
+  const groups = (many ? more.groups : [await get(`/sources/${id(s.id)}/probe`)]).map((g, i) => { const list = many ? shared(g.tracks) : g.tracks, before = saved(many && d.config.overrides?.[g.eps[0]]?.job || (i ? null : config), list); return { eps: g.eps, before, tracks: before ?? propose(list) }; });
+  const [main, ...others] = groups; let profile = config.profile ?? d.proposed ?? null, dirty = false, known = false;
+  const crop = h('input.crop', { type: 'text', value: config.profile ? config.crop ?? '' : survey?.crop ?? '', placeholder: many ? 'Sense retall' : 'Automàtic', pattern: '\\d+:\\d+:\\d+:\\d+', oninput: () => { dirty = true; check(); } });
+  const save = h('button.btn.main', { type: 'submit' }), just = h('button.btn', { type: 'submit' }, 'Només desa'), hint = h('p.small', { role: 'status' }), profiles = h('div', { role: 'radiogroup', 'aria-label': 'Perfil' });
+  /** Whether these decisions need new measurements: then saving them and measuring is one step. */
+  const measure = () => profile !== config.profile || (crop.value.trim() || null) !== (config.crop || null) || (config.crf == null && !d.calibrations.some(c => c.dir === '.' && c.results?.length));
+  const found = read ? [...survey?.facts ?? [], ...findings(text).filter(f => !survey || !['Retall', 'Entrellaçat'].includes(f.k))] : [], wrong = found.find(f => f.kind === 'bad'), grain = !config.profile && found.find(f => f.k === 'Gra');
+  const know = h('label.flag', { hidden: !wrong }, h('input', { type: 'checkbox', onchange: e => { known = e.target.checked; check(); } }), ' Ho sé, continua');
+  /** What is missing says where it is. */
+  const jump = (text, find) => h('button.quiet', { type: 'button', onclick: () => { const el = find(); el?.closest('details')?.setAttribute('open', ''); el?.scrollIntoView({ block: 'center' }); el?.focus({ preventScroll: true }); } }, text);
+  const check = failed => {
+    const u = groups.flatMap(g => g.tracks).filter(x => x.keep && x.language === 'und').length, m = measure(), q = verb(app.snap, '', 'calibrate'); save.disabled = !profile || u > 0 || (!!wrong && !known);
+    hint.replaceChildren(failed ? h('span.state-lost', failed) : wrong && !known ? 'Hi ha un avís a dalt de tot.' : !profile ? jump('Tria un perfil', () => profiles.querySelector('input')) : u ? jump(`Falta l’idioma ${u === 1 ? 'd’una pista' : `de ${num(u)} pistes`}`, () => [...document.querySelectorAll('.lang')].find(x => x.value === 'und')) : dirty ? 'Hi ha canvis per desar.' : '');
+    save.textContent = !m ? 'Desa les decisions' : q ? 'Desa i posa el calibratge a la cua' : 'Desa i calibra'; just.hidden = !m; just.disabled = save.disabled;
+  };
+  const map = others.length ? presence(groups) : null, change = () => { dirty = true; map?.draw(); check(); };
+  for (const g of others) { g.lead = follower(main.tracks, g.tracks, g.before); if (!g.before) g.lead.follow(); g.table = trackTable(g.tracks, x => { g.lead.touch(x); change(); }); g.diff = h('div', differences(main.tracks, g.tracks)); }
+  main.table = trackTable(main.tracks, () => { for (const g of others) { g.lead.follow(); g.table.draw(); g.diff.replaceChildren(...differences(main.tracks, g.tracks)); } change(); }, true);
+  const said = g => ({ tracks: g.tracks.map(({ tid, keep, name, language, default: df, forced, hi, commentary, original }) => ({ tid, keep, name, language, default: !!df, forced: !!forced, hi: !!hi, commentary: !!commentary, original: !!original })), order: g.tracks.filter(x => x.keep).map(x => x.tid) });
+  check();
+  return [...head, wrong ? h('p.note.bad', h('b', `${wrong.k}: ${wrong.v.toLowerCase().replace(/\be(?=\d)/g, 'E')}. `), wrong.what) : null, more.unread?.length ? h('p.note.bad', `No es poden llegir ${ranges(more.unread)}. Mira si són sencers abans de decidir.`) : null,
+    h('form', { onkeydown: e => { if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); e.target.dispatchEvent(new Event('change', { bubbles: true })); } }, onsubmit: async e => { e.preventDefault(); const next = measure() && e.submitter !== just; save.disabled = just.disabled = true;
+      try { await post(`/titles/${id(t.id)}/decisions`, { rev: d.rev, profile, crop: crop.value.trim() || null, ...(many ? { groups: groups.map(g => ({ eps: g.eps, ...said(g) })) } : said(main)) }); dirty = false; await poll(); notice('Decisions desades.'); if (next) await go(t, 'calibrate', {}, app); location.hash = `#/t/${E(t.id)}`; }
+      catch (x) { check(x.message); } } },
+      h('h2', 'Què diu l’anàlisi'), !analysis ? h('p.note.warn', 'Encara no s’ha analitzat. Fes-ho abans de decidir: diu el retall, el gra i si hi ha defectes.') : !read ? h('p.note.bad', text.message)
+        : [survey ? h('p.muted.lead-in', `El retall i l’entrellaçat s’han mirat a tots els episodis; la resta, només a l’episodi de mostra.`) : null, h('dl.findings', found.map(f => h('div.' + f.kind, h('dt', f.k), h('dd', f.kind === 'fact' ? h('span.under', f.v) : state(f.kind, f.v), f.what && f !== wrong ? h('p.small.muted.under', f.what) : null), many ? h('dd.scope', survey?.facts.includes(f) ? `els ${num(survey.count)}` : `només ${more.sample.replace(/^S\d+(?=E\d)/, '').replace(/^E/, 'l’E')}`) : null))), h('details', h('summary.muted.small', 'Informe sencer'), h('pre.log', { tabindex: 0, 'aria-label': 'Informe sencer' }, text))],
+      h('h2', 'Perfil'), d.proposed ? h('p.muted.lead-in', `La carpeta del NAS d’on ve proposa ${d.proposed}.`) : null, grain ? h('p.muted.lead-in', `Gra ${grain.v.toLowerCase()}${many ? ' a l’episodi de mostra' : ''}. Si és imatge real, ${/molt|moderat/i.test(grain.v) ? 'el perfil que guarda el gra és «Pel·lícula amb gra»' : 'sol anar bé «Imatge real neta»'}.`) : null, (profiles.append(...PROFILES.map(([k, n, note]) => h('label.choice', h('input', { type: 'radio', name: 'profile', value: k, checked: profile === k, onchange: () => { profile = k; change(); } }), h('span', n, h('small', `Perfil ${k}, ${note}`))))), profiles),
+      h('h2', 'Retall'), h('label', h('span', many ? 'Amplada:alçada:x:y, el mateix per a tots els episodis. Buit, no es retalla res.' : 'Amplada:alçada:x:y. Buit, el busca sol i s’atura si no és clar.'), crop),
+      h('h2', 'Pistes'), h('p.muted', main.before ? 'Tal com ho vas desar.' : 'Noms, marques i ordre proposats segons el teu estàndard. Repassa-ho.', !many ? null : others.length ? '' : ' Tots els episodis porten les mateixes.'), map, others.length ? h('p.group-of', h('b', `${ranges(main.eps)}: ${num(main.eps.length)} episodis`), h('span.muted', 'El que triïs aquí també val per als altres, que són a sota.')) : null, main.table,
+      others.map(g => h('section.group', h('p.group-of', h('b', g.eps.length === 1 ? `Només ${ranges(g.eps)}` : `${ranges(g.eps)}: ${num(g.eps.length)} episodis`)), g.diff, h('details', { open: g.tracks.some(x => x.keep && x.language === 'und') }, h('summary', 'Les seves pistes'), g.table))),
+      h('div.savebar', save, just, know, hint)), Object.assign(h('span', { hidden: true }), { dirty: () => dirty })];
+}
