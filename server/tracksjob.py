@@ -1,5 +1,6 @@
 """Detached worker of tracks.py: new tracks put on the clock of the picture and checked, and everything joined by mkvmerge."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import traceback
@@ -146,6 +147,8 @@ def content(path, ids, seen):
         for line in proc.stderr:
             if line.startswith("out_time_us=") and line[12:].strip().isdigit():
                 seen(int(line[12:]) / 1e6)
+            elif not re.match(r"\w+=", line):  # not progress: what went wrong
+                print(line, end="", flush=True)
         rows = proc.stdout.read().split()
         require(proc.wait() == 0 and len(rows) == len(ids), "No s’ha pogut rellegir el fitxer.")
     return [r.split("=")[-1] for r in rows]
