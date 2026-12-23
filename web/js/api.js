@@ -22,7 +22,7 @@ export function watch(onData, onDown) {
     try {
       const r = await call('/snapshot', tag ? { headers: { 'If-None-Match': tag } } : undefined);
       if (r) { tag = r.headers.get('ETag'); const d = await r.json(); watch.active = d.active.length > 0 || d.sky.ready < d.sky.total || !!d.nas.copy || d.nas.state === 'checking' || d.queue.items.some(i => i.state === 'waiting' && !d.queue.paused); wait = watch.active ? 2000 : 15000; data = d; } else data = null;
-    } catch (e) { wait = 4000; onDown(e); }
+    } catch (e) { wait = 4000; try { onDown(e); } catch (x) { console.error(x); } }
     if (data !== undefined) try { onData(data); } catch (e) { console.error(e); }          // a fault while drawing is not the server's
     clearTimeout(timer); timer = setTimeout(tick, document.hidden ? Math.max(wait, 15000) : wait);
   };

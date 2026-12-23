@@ -155,6 +155,11 @@ class TitleTests(unittest.TestCase):
                 self.app.runs.command(new, action, options)
         with self.assertRaises(Error):
             self.app.runs.command(self.job, "patch", {})
+        config = read(new / "job.json")
+        write(new / "job.json", dict(config, patch=dict(config["patch"], job=str(self.root.parent))))
+        with self.assertRaisesRegex(Error, "fora"):
+            self.app.runs.command(new, "patch", {})
+        write(new / "job.json", config)
         out = self.root / "sortida/Far.x265 (retoc 1).mkv"
         write(out, b"another")
         with self.assertRaises(Error):

@@ -264,7 +264,8 @@ milliseconds typed by hand (positive = later). `rev` changes with the recipe and
 | `GET /tracks/sources/{id}/probe` | as `/sources/{id}/probe` |
 | `GET /tracks/{id}` | `{id,name,rev,output,logId,runId,stage,pct,error,made (name of the finished file, for this rev)|null,checked:[{ok,..}]|null,doubt:[{file,name}]|null,reference (tid of the base audio to compare with),base:File,files:[File],tracks:[Track]}` |
 ```
-File   {id,place,file,size,duration,fps, sync:Sync|null}      (no sync in base)
+File   {id,place,file,size,duration,fps, sync:Sync|null, fonts:Fonts|null}      (neither in base; fonts: only of a loose .ass with a track kept, and not during a run)
+Fonts  {read (false: a file could not be read, and nothing is known), missing:[{font,lines (that use it),found:{place:"file"|"entrada"|"sortida"|"pc",file (id, when place is "file")|null,files:[name]}|null}], added:[{font,files:[name]}]}
 Sync   {audio (id of the audio work)|null, ms|null, ready, offs, cuts, k, measured, edited, points}      (from offs on, only when ready)
 Track  {file,tid,type,codec,channels,kbps,events,was (its old name), keep,name,language,default,forced,hi,commentary,original,reencode,
         method:"sync"|"frames"|"pcm"|"flac"|"reencode"|null}      (method: only of another file that is in sync)
@@ -275,8 +276,13 @@ Track  {file,tid,type,codec,channels,kbps,events,was (its old name), keep,name,l
 | `/tracks/{id}/files` | `{rev,add:sourceId}`, `{rev,remove:id}` or `{rev,file:id,ms}` | brings in a file (its tracks not kept yet), takes it out, or says its shift by hand → detail |
 | `/tracks/{id}/compare` | `{rev,file,tid,ref}` | makes the audio work for that file → detail + `compare` (its id); `measure` it with `/audio/{id}/runs` |
 | `/tracks/{id}/save` | `{rev,output,tracks:[every Track, in order: file,tid,keep,reencode,name,language,marks]}` | → detail |
+| `/tracks/{id}/fonts` | `{rev,add:[font]}` or `{rev,remove:font}` | adds the fonts found with these names, copied beside the recipe (`tracks/fonts/`), or takes one out → detail |
 | `/tracks/{id}/runs` | `{requestId,action:"create",rev,accept?}` | makes `sortida/<output>`, never over an existing file |
 
 Audio of another file goes through `audio_sync.py apply` and `verify`; subtitles are copied with their times moved (lines inside a removed part go).
+**Fonts.** `server/fonts.py` reads which fonts the lines of a loose ASS show (not those only in a style, a comment or a drawing) and which ones the
+files that go into the new one carry, by the names that a player looks for. What is missing is looked for in the work's other files, then loose in
+`entrada/` and `sortida/`, then among those installed. It only warns: a missing font never stops a run.
+
 A track that cannot be verified stops the run before the mux (`doubt`); `accept:true` is only valid for that same `rev`. `reencode` as in the
 workshop. After the mux the tracks are read back, and the picture and every copied track must have the same MD5 as before.

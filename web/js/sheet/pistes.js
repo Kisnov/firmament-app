@@ -9,6 +9,7 @@ const of = p => { const n = readable(p); return n.tags || p.split('/').pop(); };
 const step = v => `${num(Math.abs(v) / 1000, 2)} s més ${v < 0 ? 'aviat' : 'tard'}`;
 const ms = v => `${v < 0 ? '−' : ''}${num(Math.abs(v))} ms`;
 const far = s => { const x = Math.abs(s); return `${x >= 60 ? span(x) : `${num(x)} s`} ${s > 0 ? 'més' : 'menys'}`; };
+const PLACE = { entrada: 'És a la carpeta entrada', sortida: 'És a la carpeta sortida', pc: 'El tens instal·lat en aquest PC', file: 'El porta' };
 const some = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 
 export async function pistes(route) {
@@ -89,7 +90,7 @@ async function work(wid, source) {
     d = await post(`${url()}/save`, { rev: d.rev, ...body(rows, output.trim()) });
   };
   const changed = () => { clearTimeout(held); held = setTimeout(flush, 500); };
-  const flush = () => { if (held == null) return chain; clearTimeout(held); held = null; return send(async () => { await keep(); extras(); bar(); }); };
+  const flush = () => { if (held == null) return chain; clearTimeout(held); held = null; return send(async () => { await keep(); for (const x of others.querySelectorAll('.letters')) x.replaceWith(letters(d.files.find(f => f.id === x.dataset.file))); extras(); bar(); }); };
   /** Something that makes the server answer with the whole work again. */
   const act = fn => { flush(); return send(async () => { if (!wid || !d.rev) await keep(); const x = await fn(); if (x) { take(x); draw(); } }); };
 
@@ -97,6 +98,18 @@ async function work(wid, source) {
     const off = sync?.offs?.map(x => x * 1000), many = off?.length > 1;
     return !sync?.ready ? null : sync.ms != null ? (sync.ms ? `L’has mogut ${step(sync.ms)}.${d.doubt ? ' No s’ha pogut comprovar.' : ''}` : 'Has dit que ja quadra.')
       : sync.measured ? `${sync.edited ? 'Ajustat al taller' : `Mesurat a ${some(sync.points, 'punt', 'punts')}`}. ${many ? off.length < 4 ? `Té un altre muntatge i s’ha mogut en ${num(off.length)} trossos: ${words(off.map(step))}.` : `Té un altre muntatge i va en ${num(off.length)} trossos, de ${ms(Math.min(...off))} a ${ms(Math.max(...off))}.` : Math.abs(off[0]) < 1 ? 'Ja va a temps.' : `S’ha mogut ${step(off[0])}.`}${sync.k !== 1 ? ' També canvia de velocitat.' : ''}` : sync.edited ? 'Ajustat a mà al taller.' : 'No s’ha trobat prou so en comú. Ajusta’l al taller o escriu quant s’ha de moure.';
+  };
+  /** The fonts of a loose ASS: the ones that the new file would lack, and where they can be taken from. It never stops anything. */
+  const letters = f => {
+    const box = h('div.letters', { 'data-file': f.id }), x = f.fonts; if (!x) return box;
+    const look = fn => act(fn).then(() => others.querySelector(`.letters[data-file="${f.id}"] p`)?.focus({ preventScroll: true })), set = change => look(() => post(`${url()}/fonts`, { rev: d.rev, ...change })), can = x.missing.filter(m => m.found), n = x.missing.length;
+    box.append(...(!x.read ? [h('p', state('idle', 'No s’ha pogut mirar quins tipus de lletra porten els fitxers. El fitxer nou es pot crear igualment.'))] : [h('p', { tabindex: -1 }, n ? state('warn', n === 1 ? 'Falta un tipus de lletra d’aquest subtítol.' : `Falten ${num(n)} tipus de lletra d’aquest subtítol.`) : state('ok', x.added.length ? 'Amb els que hi afegeixes, no hi falta cap tipus de lletra.' : 'Els tipus de lletra d’aquest subtítol ja hi són tots.')),
+      n ? h('p.muted.small', 'Si no van dins del fitxer, el reproductor en pot posar uns altres i el text es veurà diferent.') : null,
+      n || x.added.length ? h('ul', x.missing.map(m => h('li', h('div', h('b', m.font), h('span.muted.small', `${some(m.lines, 'línia', 'línies')}. `, m.found ? `${PLACE[m.found.place]}${m.found.file ? ` «${called(d.files.concat(d.base).find(y => y.id === m.found.file))}»` : ''}.` : 'No l’he trobat.')), m.found ? h('button.btn', { type: 'button', 'aria-label': `Afegeix ${m.font}`, onclick: () => set({ add: [m.font] }) }, 'Afegeix-lo') : null)),
+        x.added.map(a => h('li', h('div', h('b', a.font), h('span.muted.small', `S’hi afegirà: ${words(a.files)}.`)), h('button.quiet', { type: 'button', 'aria-label': `Treu ${a.font}`, onclick: () => set({ remove: a.font }) }, 'Treu-lo')))) : null,
+      can.length < n ? h('p.muted.small', `Per afegir ${n - can.length === 1 ? 'el que no he trobat' : 'els que no he trobat'}, copia’n el fitxer (.ttf o .otf) a la carpeta entrada, o afegeix aquí un vídeo que el porti.`) : null,
+      n ? h('div.verbs', can.length > 1 ? h('button.btn', { type: 'button', onclick: () => set({ add: can.map(m => m.font) }) }, can.length === n ? 'Afegeix-los tots' : `Afegeix els ${num(can.length)} que he trobat`) : null, can.length < n ? h('button.quiet', { type: 'button', onclick: () => look(() => get(url())) }, 'Torna-ho a mirar') : null) : null]).filter(Boolean));
+    return box;
   };
   const file = f => {
     const sync = f.sync, mine = rows.filter(t => t.src.file === f.id), its = mine.filter(t => t.type === 'audio'), ours = rows.filter(t => t.src.file === d.base.id && t.type === 'audio'), used = mine.some(t => t.keep);
@@ -109,8 +122,8 @@ async function work(wid, source) {
     const why = h('p.muted', !a ? its.length ? 'El teu fitxer no té cap àudio per comparar-hi. Digues tu quant s’ha de moure.' : 'No porta cap àudio i no es pot mesurar sol. Digues tu quant s’ha de moure.' : 'Compara els sons dels dos fitxers i troba sol quant s’ha de moure, i on hi ha talls.');
     const ways = h('div.ways', !a ? [why, byHand] : sync?.ready ? [pair, byHand] : [used ? null : [why, h('div.verbs', compare, drop(f))], h('details', h('summary', 'Tria què es compara o fes-ho a mà'), h('p.muted.small', 'El millor és el mateix idioma als dos; si no, serveixen la música i els efectes.'), pair, byHand), used ? h('div.verbs', drop(f)) : null]);
     return h('section.file', { 'data-file': f.id }, h('h3', called(f)), h('p.muted.small.path', f.file, f.duration && d.base.duration && Math.abs(f.duration - d.base.duration) > 1 ? `. Dura ${far(f.duration - d.base.duration)} que el teu.` : null),
-      sync?.ready ? [h('p', state((sync.ms != null || sync.measured || sync.edited) && !d.doubt?.some(t => t.file === f.id) ? 'ok' : 'warn', how)), h('div.verbs', sync.audio ? h('a.quiet', { href: `#/audio/${E(sync.audio)}` }, 'Mira-ho i escolta-ho') : null), h('details', { open: sync.ms == null && !sync.measured && !sync.edited }, h('summary', 'Altres maneres de quadrar-ho'), ways), h('div.verbs', drop(f))]
-        : [h('p', state(used ? 'warn' : 'idle', sync?.audio ? ['Encara no s’ha acabat de comparar. ', h('a.quiet', { href: `#/audio/${E(sync.audio)}` }, 'Mira com va')] : 'Encara no quadra amb la teva imatge.')), ways, a ? null : h('div.verbs', drop(f))]);
+      sync?.ready ? [h('p', state((sync.ms != null || sync.measured || sync.edited) && !d.doubt?.some(t => t.file === f.id) ? 'ok' : 'warn', how)), h('div.verbs', sync.audio ? h('a.quiet', { href: `#/audio/${E(sync.audio)}` }, 'Mira-ho i escolta-ho') : null), h('details', { open: sync.ms == null && !sync.measured && !sync.edited }, h('summary', 'Altres maneres de quadrar-ho'), ways), letters(f), h('div.verbs', drop(f))]
+        : [h('p', state(used ? 'warn' : 'idle', sync?.audio ? ['Encara no s’ha acabat de comparar. ', h('a.quiet', { href: `#/audio/${E(sync.audio)}` }, 'Mira com va')] : 'Encara no quadra amb la teva imatge.')), ways, letters(f), a ? null : h('div.verbs', drop(f))]);
   };
   /** Another version of the same title is told by what it is, not by its title. */
   const called = f => title(f.file) === title(d.base.file) ? of(f.file) : title(f.file);
@@ -134,10 +147,13 @@ async function work(wid, source) {
     more.replaceChildren(h('h2', 'Què passarà'), h('ul.will', h('li', `La imatge${own.length ? ` i ${own.length === 1 ? 'una pista del teu fitxer es copien' : `${num(own.length)} pistes del teu fitxer es copien`}` : ' es copia'} sense recodificar res.${own.length ? ' Els noms i les marques queden com els veus aquí.' : ''}`),
       out.length ? h('li', `No hi seran: ${words(out.map(t => t.was || nameOf(t) || t.codec))}.`) : null,
       guests.filter(t => t.type === 'audio').map(t => h('li', h('b', t.name || nameOf(t)), '. ', !t.method ? 'Encara s’ha de fer quadrar.' : t.method === 'reencode' ? ['Té pèrdua i s’ha de tallar o canviar de velocitat: caldria recodificar-la i perdria una mica de qualitat.', h('label.flag', h('input', { type: 'checkbox', checked: !!t.reencode, 'data-k': 're' + t.tid, onchange: e => { t.reencode = e.target.checked; changed(); bar(); } }), h('span', 'Accepto recodificar-la'))] : [HOW[t.method], t.method === 'flac' && /atmos/i.test(t.codec) ? ' Es perden els efectes Atmos.' : null])),
-      subs.length ? h('li', `${subs.length === 1 ? 'El subtítol que ve d’un altre fitxer va amb ell' : `Els ${num(subs.length)} subtítols que venen d’altres fitxers van amb ells`}: es copi${subs.length === 1 ? 'a' : 'en'} i només en canvia l’hora.`) : null),
+      subs.length ? h('li', `${subs.length === 1 ? 'El subtítol que ve d’un altre fitxer va amb ell' : `Els ${num(subs.length)} subtítols que venen d’altres fitxers van amb ells`}: es copi${subs.length === 1 ? 'a' : 'en'} i només en canvia l’hora.`) : null,
+      fonts('added').length ? h('li', `S’hi ${fonts('added').length === 1 ? 'afegeix el tipus de lletra' : 'afegeixen els tipus de lletra'} `, h('b', words(fonts('added'))), '.') : null,
+      fonts('missing').length ? h('li', state('warn', `No hi ${fonts('missing').length === 1 ? 'serà el tipus de lletra' : 'seran els tipus de lletra'} ${words(fonts('missing'))}.`)) : null),
       h('label.outname', h('span', 'Nom del fitxer nou, a sortida'), h('textarea', { rows: 1, 'data-k': 'out', onkeydown: e => { if (e.key === 'Enter') e.preventDefault(); }, oninput: e => { output = e.target.value.replace(/\s*\n\s*/g, ' '); bar(); if (output.trim()) changed(); } }, output)));
     if (has) more.querySelector(`[data-k="${has}"]`)?.focus({ preventScroll: true });
   };
+  const fonts = k => [...new Set(d.files.flatMap(f => f.fonts?.[k].map(x => x.font) ?? []))];
   const doubts = () => d.doubt && !d.made ? h('div.note.warn', h('p', `No s’ha pogut comprovar que ${words(d.doubt.map(t => `«${t.name}»`))} quadri${d.doubt.length > 1 ? 'n' : ''} amb el teu fitxer, i encara no s’ha creat res. ${d.doubt.map(t => d.files.find(f => f.id === t.file)?.sync?.ms).filter(Boolean).slice(0, 1).map(x => `L’has mogut ${step(x)}. `).join('')}Pot ser que no hi hagi prou so en comú o que vagi fora de temps.`),
     h('div.verbs', [...new Set(d.doubt.map(t => t.file))].map(k => d.files.find(f => f.id === k)).filter(f => f?.sync?.audio).map(f => h('a.btn.main', { href: `#/audio/${E(f.sync.audio)}` }, 'Escolta-ho')), d.doubt.some(t => !d.files.find(f => f.id === t.file)?.sync?.audio) ? h('button.btn.main', { type: 'button', onclick: () => seek(d.doubt[0].file) }, 'Canvia com quadra') : null,
       h('button.quiet', { type: 'button', onclick: async () => { if (await ask('El crees igualment?', 'Fes-ho només si ho has escoltat i va a temps. Sempre pots mirar el resultat i tornar-hi.', 'Crea’l')) run(true); } }, 'Crea’l sense comprovar-ho'))) : null;
@@ -159,14 +175,17 @@ async function work(wid, source) {
       h('div.actions', h('button.btn', { type: 'button', onclick: () => act(async () => { location.hash = `#/pistes/${E(wid)}/afegeix`; }) }, 'Afegeix pistes d’un altre fitxer')), more, saves];
     el.replaceChildren(...[head, d.made ? [h('div.verdict.publish', state('ok', 'Fet'), h('p.path', d.made), h('p.muted', `És a sortida. La imatge i les pistes copiades són idèntiques a les del teu fitxer${d.checked?.length ? d.checked.every(c => c.ok) ? ', i l’àudio nou quadra' : ', i has acceptat àudio que no s’ha pogut comprovar' : ''}.`)),
       h('h2', 'Què hi ha'), h('ul.gets', rows.filter(t => t.keep).map(t => h('li', h('span', t.name || nameOf(t) || t.codec, t.from ? [' ', h('span.from', t.from)] : null), h('span.muted.small', [t.type === 'audio' ? 'Àudio' : 'Subtítols', t.default ? 'per defecte' : null, t.original ? 'original' : null, t.forced ? 'forçats' : null, t.hi ? 'SDH' : null].filter(Boolean).join(', '))))),
-      d.files.filter(f => rows.some(t => t.keep && t.src.file === f.id)).map(f => h('p.muted', h('span.from', called(f)), ` ${said(f.sync)}`)), rows.some(t => !t.keep) ? h('p.muted', `No hi són: ${words(rows.filter(t => !t.keep).map(t => t.name || t.was || nameOf(t)))}.`) : null,
+      d.files.filter(f => rows.some(t => t.keep && t.src.file === f.id)).map(f => h('p.muted', h('span.from', called(f)), ` ${said(f.sync)}`)), fonts('missing').length ? h('p.muted', `Tipus de lletra que no porta: ${words(fonts('missing'))}.`) : null, rows.some(t => !t.keep) ? h('p.muted', `No hi són: ${words(rows.filter(t => !t.keep).map(t => t.name || t.was || nameOf(t)))}.`) : null,
       h('div.actions', h('a.btn', { href: '#/pistes' }, 'Fes una altra feina')),
       h('details.re', { open: redo, ontoggle: e => { redo = e.target.open; } }, h('summary', 'Canvia alguna cosa i fes-ne un altre'), form)] : [doubts() ?? lost() ?? (d.error ? h('p.note.bad', d.error) : null), form]].flat(9).filter(Boolean));
   };
-  const load = async () => {
+  /** The next look. One that fails, whoever asked for it, is tried again. */
+  const later = ms => { clearTimeout(timer); timer = setTimeout(() => el.isConnected && load().catch(() => {}), ms); };
+  const load = () => look().catch(e => { later(4000); throw e; });
+  const look = async () => {
     clearTimeout(timer); take(await get(url())); draw();                  // a short run may be over by now
-    if (d.runId) timer = setTimeout(() => el.isConnected && load().catch(() => { timer = setTimeout(load, 4000); }), 1000);
+    if (d.runId) later(1000);
   };
-  draw(); if (d.runId) timer = setTimeout(load, 500);
+  draw(); if (d.runId) later(500);
   return [el, Object.assign(h('span', { hidden: true }), { leave: flush })];
 }

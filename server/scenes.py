@@ -179,6 +179,7 @@ def about(config, root, key="patch"):
 
 def command(root, job, config, key):
     base, output = safe(root / "sortida", Path(config[key]["base"])), safe(root / "sortida", Path(config["output"]))
+    safe(root / "jobs", Path(config[key]["job"]))  # its scores are read too
     require(base.is_file() and safe(root / "entrada", Path(config["source"])).is_file(), "Falta l’encode original o la font.", 409)
     require(not output.exists() or (job / "encode_state.json").is_file(), "La sortida ja existeix.", 409)
     return key, [str(job)]

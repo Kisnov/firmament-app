@@ -105,7 +105,8 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
   The result is checked again on the finished track, and it is a new file.
 - **Tracks.** Puts right the audio and subtitles of a finished file (add, leave out, order, names, languages, marks) and joins the
   best of several versions: the picture of one, the tracks of others, each file put in sync by the audio workshop or by hand. Picture and copied
-  tracks are compared with the originals, and it is a new file.
+  tracks are compared with the originals, and it is a new file. When a loose ASS subtitle uses fonts that the video does not carry, it
+  says which ones, finds them in your other files or in the computer, and adds the ones you choose.
 - **People decide.** The CRF needs its crops looked at and approved; so does the finished encode. A new profile or crop
   sets the old measurements aside.
 - **Jobs outlive the app.** They run detached at Below Normal priority, and the app finds them again.

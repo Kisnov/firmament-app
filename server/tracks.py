@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import audio, sources
+from . import audio, fonts, sources
 from .base import Error, digest, ident, read, require, safe, write
 
 EXT = (*audio.EXT, ".srt", ".ass", ".sup", ".mks")
@@ -210,7 +210,7 @@ def command(job, body):
     return work
 
 
-def detail(app, job):
+def detail(app, job, whole=True):
     work = Work(job)
     data = work.data
     run = next((r for r in app.runs.records(job) if r["tool"] == "tracks"), None)
@@ -230,11 +230,13 @@ def detail(app, job):
     if run and not active and not out["error"] and status.get("pct") != 1:
         out["error"] = "La feina s’ha interromput. Torna-la a començar."
     rows, ways = [], {}
+    letters = fonts.look(work) if whole and not active else {}
     for file in work.files():
         row = {k: file[k] for k in ("id", "place", "file", "size", "duration")} | {"fps": file.get("fps")}
         rows.append(row)
         if file is data["base"]:
             continue
+        row["fonts"] = letters.get(file["id"])
         sync, plan = file["sync"] or {}, work.plan(file)
         row["sync"] = None
         if sync:
@@ -261,7 +263,7 @@ def get(app, route, query):
                 try:
                     path = safe(app.root, job / "tracks/tracks.json")
                     if path.exists():
-                        d = detail(app, job)
+                        d = detail(app, job, False)
                         rows.append(dict(id=d["id"], name=d["name"], base=d["base"]["file"], files=[f["file"] for f in d["files"]], made=d["made"], doubt=bool(d["doubt"]),
                                          running=bool(d["runId"]), mtime=path.stat().st_mtime))
                 except (Error, OSError):
@@ -278,7 +280,7 @@ def post(app, route, body):
     with app.runs.guard():
         if not route:
             return {"id": ident(create(app, body))}
-        require(len(route) == 2 and route[1] in ("files", "compare", "save"), "Acció de pistes desconeguda.", 404)
+        require(len(route) == 2 and route[1] in ("files", "compare", "save", "fonts"), "Acció de pistes desconeguda.", 404)
         job = app.job(route[0])
         app.runs.busy(job)
         work = Work(job)
@@ -289,6 +291,8 @@ def post(app, route, body):
             made = ident(compare(app, work, body))
         elif route[1] == "files":
             files(app, work, body)
+        elif route[1] == "fonts":
+            fonts.choose(work, body)
         else:
             save(work, body)
         write(work.config, work.data)

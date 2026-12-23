@@ -12,6 +12,8 @@ import time
 from urllib.parse import quote
 
 NICE = 10  # as Below Normal: the computer is in use meanwhile
+FONTS = [os.path.expanduser(p) for p in (("/System/Library/Fonts", "/Library/Fonts", "~/Library/Fonts") if sys.platform == "darwin" else
+                                         ("/usr/share/fonts", "/usr/local/share/fonts", "~/.local/share/fonts", "~/.fonts"))]  # the installed ones
 THREADS = "4"  # of NumPy: with one for each core they wait for each other in a loop, and take the whole processor
 
 
