@@ -29,7 +29,7 @@ python -B -m unittest discover -s tests
 node --test tests/web/*.mjs
 ```
 
-The tests need FFmpeg and MKVToolNix. `git config core.hooksPath .githooks` turns on a quick check before every push.
+The tests need FFmpeg, MKVToolNix and NumPy. `git config core.hooksPath .githooks` turns on a quick check before every push.
 Try the app on made-up data: `python -m server.demo DIR`, then `python -m server --root DIR --port 8785`.
 A change between `server/` and `web/` updates [`docs/api.md`](../docs/api.md) in the same PR.
 

@@ -44,8 +44,10 @@ jobs:
             exit 0
           fi
           # The other checks (zizmor, CodeQL) may end after the tests.
-          if ! gh pr checks "$pr" --watch --fail-fast > /dev/null; then
-            echo "::notice::#$pr has failed checks."
+          # A cancelled check does not make `gh pr checks` fail, so it is looked at apart.
+          if ! gh pr checks "$pr" --watch --fail-fast > /dev/null ||
+             [ "$(gh pr checks "$pr" --json bucket --jq 'any(.[]; .bucket == "cancel")')" != false ]; then
+            echo "::notice::#$pr has failed or cancelled checks."
             exit 0
           fi
           gh pr merge "$pr" --merge --match-head-commit "$SHA"
