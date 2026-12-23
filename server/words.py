@@ -41,6 +41,7 @@ ES = SimpleNamespace(
     again=("una escena codificada de nuevo a CRF {crf}; el resto es el primer encode.", "{n} escenas codificadas de nuevo a CRF {crf}; el resto es el primer encode."),
     measured="Medido sobre la película entera, no sobre muestras.", blocks=" Por bloques de 30 minutos: {}.", measured_each="Medido sobre cada episodio entero, no sobre muestras.",
     ssimu2="SSIMULACRA2: media {}, peor 5% {}.", average="{} de media", film="película completa", episode="episodio completo", episodes="{} episodios",
+    comparison="Comparación", toned="Imágenes HDR convertidas a SDR, las dos igual, para verlas en cualquier pantalla.",
     columns=("Media arm.", "Peor 1%", "Mínimo"), by_episode="VMAF por episodio")
 
 CA = SimpleNamespace(
@@ -74,6 +75,7 @@ CA = SimpleNamespace(
     again=("una escena codificada de nou amb CRF {crf}; la resta és el primer encode.", "{n} escenes codificades de nou amb CRF {crf}; la resta és el primer encode."),
     measured="Mesurat sobre la pel·lícula sencera, no sobre mostres.", blocks=" Per blocs de 30 minuts: {}.", measured_each="Mesurat sobre cada episodi sencer, no sobre mostres.",
     ssimu2="SSIMULACRA2: mitjana {}, pitjor 5% {}.", average="{} de mitjana", film="pel·lícula completa", episode="episodi complet", episodes="{} episodis",
+    comparison="Comparació", toned="Imatges HDR convertides a SDR, totes dues igual, per veure-les en qualsevol pantalla.",
     columns=("Mitj. harm.", "Pitjor 1%", "Mínim"), by_episode="VMAF per episodi")
 
 EN = SimpleNamespace(
@@ -106,6 +108,7 @@ EN = SimpleNamespace(
     again=("one scene encoded again at CRF {crf}; the rest is the first encode.", "{n} scenes encoded again at CRF {crf}; the rest is the first encode."),
     measured="Measured on the whole film, not on samples.", blocks=" In blocks of 30 minutes: {}.", measured_each="Measured on each whole episode, not on samples.",
     ssimu2="SSIMULACRA2: mean {}, worst 5% {}.", average="{} on average", film="whole film", episode="whole episode", episodes="{} episodes",
+    comparison="Comparison", toned="HDR pictures converted to SDR, both in the same way, to be seen on any screen.",
     columns=("Harm. mean", "Worst 1%", "Minimum"), by_episode="VMAF by episode")
 
 WORDS = dict(es=ES, ca=CA, en=EN)

@@ -416,6 +416,28 @@ class NasTests(unittest.TestCase):
             self.assertEqual((self.nas.of("Alba")["state"], note.read_bytes()), (state, text))
             write(note, b"Hola")
 
+    def test_the_comparison_pictures_go_beside_it(self):
+        self.title()
+        ours, theirs = self.root / "sortida/Alba.comparativa", self.share / "fets/movies/Alba.comparativa"
+        self.nas.send(dict(name="Alba", verdict=dict(state="publish")), {})
+        self.nas.tick()
+        self.assertFalse(theirs.exists())
+        write(ours / "1a_source.png", b"one")
+        write(ours / "1b_encode.png", b"two")
+        write(ours / "meu.txt", b"mine")
+        self.nas.tick()
+        self.assertFalse(theirs.exists())  # not whole without its list
+        write(ours / "comparativa.json", dict(version=1, pairs=[dict(source="1a_source.png", encode="1b_encode.png")]))
+        self.nas.tick()  # made after the film left
+        self.assertEqual(sorted(p.name for p in theirs.iterdir()), ["1a_source.png", "1b_encode.png", "comparativa.json"])
+        self.assertEqual((self.nas.of("Alba")["state"], self.nas.of("Alba")["pictures"]), ("done", "done"))
+        write(theirs / "1a_source.png", b"another")
+        (self.share / "fets/movies/Alba.mkv").unlink()
+        self.nas.send(dict(name="Alba", verdict=dict(state="publish")), {})
+        self.nas.tick()  # the film goes all the same, and nothing is written over
+        self.assertEqual((self.nas.of("Alba")["state"], (theirs / "1a_source.png").read_bytes()), ("done", b"another"))
+        self.assertIn("una altra carpeta", self.nas.of("Alba")["pictures"])
+
     def test_waits_for_a_nas_that_went_away(self):
         self.title()
         self.nas.send(dict(name="Alba", verdict=dict(state="publish")), {})

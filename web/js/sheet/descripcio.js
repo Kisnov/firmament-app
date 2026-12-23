@@ -3,6 +3,7 @@ import { h, num, day, state, ask, notice, say } from '../ui.js';
 import { get, post, id } from '../api.js';
 import { link } from './ara.js';
 import { LANGS } from './config.js';
+import { imatges, withBlock } from './imatges.js';
 
 const GAP = /\{FALTA:([^}]*)\}/g, gaps = text => [...new Set([...text.matchAll(GAP)].map(m => m[1].trim()))];
 const upper = s => s ? s[0].toUpperCase() + s.slice(1) : 'Dada sense nom', things = n => n === 1 ? 'Falta 1 dada' : `Falten ${num(n)} dades`;
@@ -64,11 +65,13 @@ export async function descripcio(t, app) {
     tongue.value = d.lang; area.lang = d.lang; told.textContent = `Les mesures ja hi són. Escriu ${LANGS[d.lang][1]} el que falta i s’afegeix sol al text de sota.`;
     stale.hidden = !d.stale; stale.replaceChildren(h('p', `${final ? 'La descripció' : 'L’esborrany'} és d’abans de l’última verificació de l’encode: les mesures poden haver canviat.${final ? ` Per fer-ne una de nova, treu abans ${FILE[d.lang]} de la carpeta del títol.` : ''}`), ...(final ? [] : [h('div.actions', again)]));
   };
-  area.value = base; draw(); check(); dress(); const where = travels(t, app.snap, final);
+  area.value = base; const shots = await imatges(t, app, final ? null : { lang: () => d.lang, text: () => area.value, put: block => { area.value = base = withBlock(area.value, block); values.clear(); dirty = true; draw(); check(); } });
+  draw(); check(); dress(); const where = travels(t, app.snap, final);
   return [h('h1', 'Descripció per publicar'), h('p.muted', t.name), final ? h('p.lead', state('ok', `Donada per bona el ${day(d.at)}. Només es pot llegir i copiar.`)) : null,
     final ? null : h('div.tongue', h('label', h('span', 'Llengua'), tongue), h('p.muted.small', 'Cada llengua té el seu esborrany. La que surt sola es tria a ', h('a.quiet', { href: '#/configuracio' }, 'Configuració'), '.')),
     stale,
     final ? null : [h('p.lead', told), left, fields],
+    shots,
     h('label.whole-text', h('span', final ? 'El text' : 'El text. També el pots retocar a mà, i el que hi canviïs es conserva.'), area),
     where ? h('p.muted.small', where) : null,
     h('div.savebar.last', final ? copy : [good, save, copy, hint]), Object.assign(h('span', { hidden: true }), { dirty: () => dirty })];

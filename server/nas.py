@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import check, release
+from . import check, pictures, release
 from .base import Error, ident, read, restore, safe, write
 from .runs import require
 from .sources import PROFILES
@@ -233,6 +233,8 @@ class Nas:
                 self.give(share, name)
             elif item := next((i for i in items if i["state"] == "next"), None):
                 self.take(share, item)
+            elif name := self.unshown():
+                self.note("sent", name, dict(self.of(name), pictures=self.show(share, name)))
             else:
                 self.every = 30 if self.rows else QUIET
                 return
@@ -382,6 +384,47 @@ class Nas:
                 return title["name"]
         return None
 
+    def unshown(self):
+        """The next title that is there without its comparison pictures, made after it left."""
+        for title in self.titles():
+            sent = self.of(title["name"]) or {}
+            if sent.get("state") == "done" and sent.get("share") == self.on and "pictures" not in sent and self.shots(title["name"]):
+                return title["name"]
+        return None
+
+    def shots(self, name):
+        """The folder with the comparison pictures of a title, if it has one."""
+        try:
+            folder = pictures.folder(self.root, safe(self.root, self.root / "jobs" / name))
+            return folder if safe(folder, folder / pictures.LIST).is_file() else None
+        except (Error, OSError, KeyError, TypeError):
+            return None
+
+    def show(self, share, name):
+        """Copies them beside what is in fets. The list goes last: with it there, they are all there. Returns "done", or why not: it stops nothing else."""
+        folder = self.shots(name)
+        series = (self.root / "jobs" / name / "series.json").is_file()
+        try:
+            files = [folder / n for p in read(folder / pictures.LIST)["pairs"] for n in (p["source"], p["encode"])] + [folder / pictures.LIST]
+            total, done = sum(f.stat().st_size for f in files), 0
+            for file in files:
+                dest, size = safe(share, share / OUT / ("tv" if series else "movies") / folder.name / file.name), file.stat().st_size
+                if dest.exists():
+                    require(dest.read_bytes() == file.read_bytes(), f"Al NAS ja hi ha una altra carpeta {folder.name}. Mou-la o canvia-li el nom des del NAS.")
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    part, tell = safe(share, temporary(dest, self.data["me"])), self.tell("out", folder.name, total, done)
+                    require(copy(file, part, False, tell) == sha(part, tell), "La còpia de les imatges no és igual que l’original.")
+                    move_new(part, dest)
+                done += size
+            return "done"
+        except (Error, FileExistsError, LookupError, TypeError) as exc:
+            return str(exc) if isinstance(exc, Error) else "La còpia de les imatges ha fallat."
+        except OSError as exc:
+            if not share.is_dir():
+                raise  # the NAS went away: later
+            return explain(exc)
+
     def came(self, name):
         job = self.root / "jobs" / name
         try:
@@ -458,6 +501,8 @@ class Nas:
                 part = safe(share, temporary(note, self.data["me"]))
                 part.write_bytes(text.read_bytes())
                 ready.insert(0, (part, note))
+            if self.shots(name):
+                sent["pictures"] = self.show(share, name)
             allowed()
             with self.lock:
                 self.still()

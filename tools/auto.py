@@ -6,14 +6,15 @@ job.json must hold source, output and profile (and the audio/subtitle mkvmerge a
   crop      if job.json has none: analyze.py's detection; stops if the points disagree or the source is interlaced
   calibrate calibrate.py --auto --reuse with the profile; CRF = the smallest file, CRF >= 18, whose deciding samples
             all reach VMAF 95 (every role but 'fosca' decides; below CRF 18 is usually too heavy).
-            Stops if none does: ask the user before calibrating lower CRFs by hand. A dark sample under 95 at that CRF
+            If none of the profile's does (x265), it goes down one CRF at a time until one does, never below 18.
+            Stops if 18 does not either, with its crops made: a person decides. A dark sample under 95 at that CRF
             gets comparison grids in JOBDIR\\comparacio_fosca\\ (source vs the CRF and the 2 lower ones measured,
             1:1, normal and brightened x4): a person judges it
   crops     crops.py --samples CRF, then writes crop and crf to job.json and STOPS: look at the crops in the lab
             (look before committing the CRF; edit "crf" in job.json to overrule it)
 2nd run (job.json has "crf"): encode.py -> verify.py --full -> crops.py. Steps already done are skipped; encode.py
 resumes by itself. Stops on the first failure. Log: JOBDIR\\auto.log (the lab reads its PAUSE line)."""
-import json, os, subprocess, sys
+import json, math, os, subprocess, sys
 from common import *
 
 jobdir = os.path.abspath(sys.argv[1])
@@ -81,6 +82,24 @@ def dark_compare(minute, crfs, prof):
     return out
 
 
+def measured(prof):
+    """({crf: its rows} of the CRFs with every sample measured, [(size, crf)] of those that reach the target)."""
+    role, sets = sample_roles(), {}
+    for r in json.load(open(P("samples", "calibrate_results.json"), encoding="utf-8")):
+        if r["set"] == prof and (not role or r["minute"] in role):     # not those of samples chosen another time
+            sets.setdefault(r["crf"], []).append(r)
+    full = max(len(rs) for rs in sets.values())
+    sets = {c: rs for c, rs in sets.items() if len(rs) == full}
+    return sets, [(sum(r["size"] for r in rs) / len(rs), crf) for crf, rs in sets.items()
+                  if crf >= CRF_MIN and min(r["hmean"] for r in key(rs)) >= TARGET]
+
+
+def key(rs):
+    """The samples that decide: all but the dark one. No roles -> every sample."""
+    role = sample_roles()
+    return [r for r in rs if role.get(r["minute"]) != "fosca"] or rs
+
+
 newer = lambda f, than: os.path.exists(P(f)) and os.path.getmtime(P(f)) >= os.path.getmtime(P(than))
 
 if job.get("crf") is None:
@@ -94,29 +113,30 @@ if job.get("crf") is None:
         job["crop"] = next(iter(crops)); save()
         log(f"Crop {job['crop']}", LOG)
     prof = job.get("profile", "film")
-    step("calibrate", src, jobdir, "--crop", job["crop"], "--profile", prof, "--auto", "--reuse")
-    sets = {}   # crf -> its samples
-    for r in json.load(open(P("samples", "calibrate_results.json"), encoding="utf-8")):
-        if r["set"] == prof:
-            sets.setdefault(r["crf"], []).append(r)
-    full = max(len(rs) for rs in sets.values())
-    sets = {c: rs for c, rs in sets.items() if len(rs) == full}
-    role = sample_roles()
-    key = lambda rs: [r for r in rs if role.get(r["minute"]) != "fosca"] or rs     # no roles -> every sample decides
-    dark = lambda rs: [r for r in rs if role.get(r["minute"]) == "fosca"]
-    ok = [(sum(r["size"] for r in rs) / len(rs), crf) for crf, rs in sets.items()
-          if crf >= CRF_MIN and min(r["hmean"] for r in key(rs)) >= TARGET]
+    calibrate = ("calibrate", src, jobdir, "--crop", job["crop"], "--profile", prof, "--auto", "--reuse")
+    crops = lambda c: step("crops", jobdir, "--samples", f"{c:g}", "--profile", prof, "--crop", job["crop"])
+    step(*calibrate)
+    sets, ok = measured(prof)
+    x265 = encoder_of(prof) == "x265"      # the CRF of the others is another scale: nothing to go down to
+    for lower in range(math.ceil(min((c for c in sets if c >= CRF_MIN), default=CRF_MIN)) - 1, CRF_MIN - 1, -1) if x265 else ():
+        if ok:
+            break
+        log(f"No CRF measured reaches VMAF {TARGET} on the deciding samples: trying CRF {lower}", LOG)
+        step(*calibrate, "--crf", str(lower))
+        sets, ok = measured(prof)
     if not ok:
         near = max(sets, key=lambda c: min(r["hmean"] for r in key(sets[c])))
+        if x265 and CRF_MIN in sets:
+            crops(CRF_MIN)     # what the person needs to decide
         log(f"ERROR: no CRF >= {CRF_MIN} reaches VMAF {TARGET} on the deciding samples (closest: CRF {near:g}, worst "
-            f"{min(r['hmean'] for r in key(sets[near])):.2f}). Below CRF {CRF_MIN} is usually too heavy: ask the user, "
-            "then calibrate by hand (calibrate.py --crf)", LOG); sys.exit(1)
+            f"{min(r['hmean'] for r in key(sets[near])):.2f}). Below CRF {CRF_MIN} is usually too heavy: look at the crops "
+            "and decide, or calibrate by hand (calibrate.py --crf)", LOG); sys.exit(1)
     size, crf = min(ok)
     if crf == max(sets):
         log(f"NOTE: CRF {crf:g} is the highest one measured: a higher CRF may also pass, smaller (calibrate.py --crf)", LOG)
-    step("crops", jobdir, "--samples", f"{crf:g}", "--profile", prof, "--crop", job["crop"])
-    for r in dark(sets[crf]):
-        if r["hmean"] < TARGET:
+    crops(crf)
+    for r in sets[crf]:
+        if sample_roles().get(r["minute"]) == "fosca" and r["hmean"] < TARGET:
             low = sorted(c for c in sets if c < crf)[-2:]       # up to 2 lower CRFs measured, to compare against
             out = dark_compare(r["minute"], [crf] + low[::-1], prof)
             log(f"NOTE: dark sample min {r['minute']} is VMAF {r['hmean']:.2f} at CRF {crf:g} (< {TARGET}): VMAF over-rates "

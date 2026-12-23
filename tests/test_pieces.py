@@ -68,6 +68,10 @@ class PiecesTests(unittest.TestCase):
                    "-f", "rawvideo", "-")
         return [sum((value > 128) << b for b, value in enumerate(data[i:i + 8])) for i in range(0, len(data), 8)]
 
+    def times(self, path):
+        rows = run(programs.find("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", path).split()
+        return sorted(float(row.strip(b",")) for row in rows)
+
     def sound(self, path):
         return run(FFMPEG, "-v", "error", "-i", path, "-map", "0:a:0", "-f", "s16le", "-")
 
@@ -97,6 +101,23 @@ class PiecesTests(unittest.TestCase):
         self.assertEqual(self.numbers(made), list(range(FRAMES)))
         self.assertEqual({p["kind"] for p in read(new / "encode_state.json")["pieces"]}, {"new", "copy"})
         self.assertEqual((self.sound(made) == self.sound(out), out.read_bytes() == before), (True, True))
+
+    def test_patch_where_the_source_lacks_pieces(self):
+        """Frames 60-69, 90-105 (where two chunks meet) and 150-169 are not there: what comes after keeps its picture and its time."""
+        whole = self.source.rename(self.source.with_name("whole.mkv"))
+        run(FFMPEG, "-v", "error", "-i", whole, "-map", "0", "-c", "copy", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8",
+            "-vf", "select='not(between(n,60,69)+between(n,90,105)+between(n,150,169))'", "-fps_mode", "passthrough", self.source)
+        left = [n for n in range(FRAMES) if not (60 <= n < 70 or 90 <= n < 106 or 150 <= n < 170)]
+        job, out = self.made("film")
+        self.assertEqual(self.numbers(out), left)
+        self.assertLess(max(abs(x - y) for x, y in zip(self.times(out), self.times(self.source))), .0021)
+        for a, b in ((50, 65), (76, 82), (100, 105), (120, 130), (180, 193)):   # over the jumps, between them, and at the end
+            with self.subTest(a=a):
+                new = scenes.create(self.root, job, dict(crf=12, ranges=[{"from": a, "to": b}]))
+                self.script("patch.encode(common, folder)", new)
+                made = Path(read(new / "job.json")["output"])
+                self.assertEqual(self.numbers(made), left)
+                self.assertLess(max(abs(x - y) for x, y in zip(self.times(made), self.times(out))), .0021)
 
     def test_the_name_is_taken_meanwhile(self):
         """A file that gets the name while the pieces are made stays as it is."""

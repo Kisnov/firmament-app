@@ -19,10 +19,6 @@ test('a jump that only some sound tracks have is not said to be in all of them',
   const f = n => jumps(`== Jumps: x\n  source | jump at 20 of 0.9 s | picture | audio ${n} of 3\n`, false)[0].what;
   assert.match(f('1,2,3'), /alhora/); assert.match(f('2'), /no totes/);
 });
-test('with Dolby Vision a jump of the picture would leave the sound behind', () => {
-  const f = jumps('== Jumps: x\n  source | jump at 20 of 0.9 s | picture | audio 1 of 1\n  source | jump at 40 of 0.9 s | no picture | audio 1 of 1\n', false, true);
-  assert.deepEqual(f.map(x => x.kind), ['bad', 'warn']); assert.match(f[0].what, /avançada/);
-});
 test('jumps of a series say the episode', () => {
   const f = jumps('== Jumps: x\n  S01E04 | jump at 140.4 of 0.9 s | picture | audio 1 of 1\n  S01E05 | no jumps\n  S01E16 | jump at 237 of 0.5 s | picture | audio 1 of 1\n  S01E16 | jump at 407 of 0.6 s | picture | audio 1 of 1\n  S01E17 | jumps not known: x\n', true);
   assert.match(f[0].when, /^E04: .* al 2:20\. E16: .* al 3:57 i .* al 6:47\.$/); assert.match(f[1].v, /E17/);

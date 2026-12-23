@@ -67,6 +67,7 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
 - **Sky and chart.** One galaxy per title, one turn per episode (or per 15 minutes of film). `C` turns the same stars into
   a VMAF-over-time chart. A running encode grows as grey stars.
 - **The whole path of a title.** Source, decisions, calibration, CRF, encode, verification, final crops, verdict.
+  If no CRF of the profile reaches the target on a film, the calibration of x265 goes on down one by one, never below 18. You approve the CRF.
 - **A whole series at once.** Choose a folder of episodes and the app writes the `series.json` for you: names, one CRF measured on a
   sample episode, one crop, and the tracks. Episodes with other tracks are shown apart and get their own.
 - **Only some scenes again.** Pick the weakest scenes of a finished encode, or type a start and an end, and choose a lower CRF: only
@@ -77,6 +78,8 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
 - **The description to publish it.** When an encode is verified, its draft is made by itself, with its measures, tracks and samples filled in, in
   Spanish, Catalan or English. What only you know (the edition, the director, why that CRF) is asked for, one box each; it cannot be called finished while
   something is missing. *Configuració* turns it off and chooses the language; each title can have another.
+- **Pictures to compare.** Some whole frames of the source and the encode, in pairs, in a folder beside the encode (and on the NAS, if it goes there).
+  Firmament uploads nothing: you do, paste the links, and it writes the comparison in the description.
 - **Watch it.** A finished film or episode plays in the page, from any moment, with its sound and text subtitles. Its time bar draws the
   VMAF of the whole of it, hanging lower where more is lost, and two buttons go from one weak moment to another. It is the encode's own
   picture, not compressed again; when what you see differs from the file (a browser without HEVC, HDR on a normal screen, another size), it says so.

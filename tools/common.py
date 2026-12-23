@@ -377,6 +377,23 @@ def count_packets(path):
     return int(d["streams"][0]["nb_read_packets"])
 
 
+def frame_times(path):
+    """When each frame is shown, in order. Frame N is not at N / fps where the source has a jump. Reads the whole file."""
+    d = probe(path, "-select_streams", "v:0", "-show_entries", "packet=pts_time")
+    return sorted(float(p["pts_time"]) for p in d["packets"] if "pts_time" in p)
+
+
+def exact_times(times, fdur):
+    """Whole-ms times put back on the frame grid (ms), so that mkvmerge --timestamps still knows the real frame rate.
+    A jump, or a time that is not on the grid, begins a new grid there: it is kept."""
+    out, start = [], None
+    for t in times:
+        if start is None or abs(start + round((t - start) / fdur) * fdur - t) > 1.1:
+            start = t
+        out.append(start + round((t - start) / fdur) * fdur)
+    return out
+
+
 # --- Dolby Vision (profile 8.1 out). Flow (encode.py): source RPU -> drop the RPUs of leading packets that decode
 # to no frame -> inject into the x265 bitstream -> MKV. Checked on 4K samples (2026-11-11): count equal, L5 0,
 # DV config record P8.1 in the MKV, RPU L1 avg vs measured luma aligned at lag 0 (corr 0.6, +-1..4 frames ~0). ---

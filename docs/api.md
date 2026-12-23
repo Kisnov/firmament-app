@@ -26,7 +26,8 @@ The tag ignores `now` and changes of free space under 0.1 GB.
 ```
 {rev, now, health:{inJob, root, version}, disk:{free,total}, 
  titles:[Title], active:[Active], alerts:[{titleId (null: of the app itself),level:"bad"|"warn",text,logId?}], sky:{ready,total}, queue:Queue, nas:Nas,
- describe:{auto, lang:"es"|"ca"|"en"} (whether descriptions are drafted by themselves, and in which language)}
+ describe:{auto, lang:"es"|"ca"|"en"} (whether descriptions are drafted by themselves, and in which language),
+ pictures:{auto} (whether the comparison pictures are made by themselves)}
 Title  {id, name, kind:"film"|"series"|"calibration"|"other", gone, mtime, profile, crf, target,
         step:"source"|"decisions"|"calibrate"|"crf"|"encode"|"verify"|"crops"|"done"|null,
         size, srcSize, vmaf:{hmean,p1,min,per30:[..]}|null, ssimu2:{mean,p5}|null,
@@ -35,7 +36,7 @@ Title  {id, name, kind:"film"|"series"|"calibration"|"other", gone, mtime, profi
         group:text|null              (the release group its file names end with: the newest finished title gives the one that a new title proposes)
         cut:{at, hand, ep, chunk, chunks, left, missing, secs, crops (the samples of its CRF were compared), leave}|null      (an encode or a series that began and neither ended nor failed; launching it again goes on. `at` = last sign of life; `hand` = stopped by a person;
              `left` = share of the film still to do, from the start of the chunk it was in (0 = only the join); `missing` = episodes; `secs` = at the speed it had; `leave` = the person does not want to be told of this one),
-        nas:{state:"waiting"|"copying"|"done"|"failed", reason, at, accept, warned}|null      (its copy to the NAS; "waiting" with `at` null: it will leave by itself; warned: the track check stopped it, `accept` sends it all the same)
+        nas:{state:"waiting"|"copying"|"done"|"failed", reason, at, accept, warned}|null      (its copy to the NAS; "waiting" with `at` null: it will leave by itself; warned: the track check stopped it, `accept` sends it all the same; once it is there, `pictures`: "done", or why its comparison pictures did not go)
         trim:{titleId, ep, name, parts, frames}|null         (the encode it was cut from)
         patch:{titleId, ep, name, scenes, crf}|null           (the encode it comes from, when only some scenes of it were encoded again)
         expected, stopPending, episodes:[Episode]}          (last three: series only)
@@ -60,6 +61,7 @@ Active {titleId, ep, tool, stage, external:bool, runId|null, since, lastNews, ch
 | `GET /api/v1/sources/{id}/series` | the folder this file is in, season by season: `{folder, coming (episodes still on their way from the NAS), left:[name] (files with no episode number), seasons:[{season|null, unread:[ep], episodes:[{ep,id,name,size,copying}], groups:[Group]}]}` |
 | `GET /api/v1/titles/{id}/film?ep=` | `{frames, fps, chapters:[{frame, name}]}` of a finished encode, for the cutting page |
 | `GET /api/v1/titles/{id}/description?lang=` | `{state:"final"|"draft"|"new", lang, at (when it was written, or null), stale (older than the last measure), text, missing:[what a person has to say]}`: the text to publish it with, see below. Without `lang`, what is kept, or a new one in the language of the settings. `?new=1` makes it again from the measures. 409 until the encode is verified; a series, until it is complete. The title's detail has `description:{state,lang,at,stale}` or null |
+| `GET /api/v1/titles/{id}/pictures` | `{state:"new"|"making"|"done"|"failed", folder, pairs, stale, reason}` of the comparison pictures, see below; null while the encode is not verified or has no final crops |
 | `GET /api/v1/titles/{id}/frame?ep=&n=` | JPEG of its n-th frame, 960 px wide (HDR brought to a normal screen, only to find the place) |
 | `GET /api/v1/titles/{id}/poster?ep=&v=` | JPEG, 720 px wide, to know a title by: one of a few key frames from 30 % on, of its encode if it is whole and of its source if not. Kept in `state/posters`; with `v` (any text that changes with the title) the browser keeps it too |
 | `GET /api/v1/titles/{id}/play?ep=` | `{duration, start, fps, width, height, codec (as a browser names it; null = none plays it), format, hdr, dovi, audio:[{index,codec,language,name,default,channels}], subs:[{index,codec,language,name,default,text (can be shown), styled}]}` of any encode that got to its end |
@@ -88,11 +90,15 @@ run, not the video's.
 | `/api/v1/series` | `{sourceId,season|null,name,output,rename:[[old,new]],sample}` | creates `jobs/<name>/` with the series.json that `tools/series.py` reads. `output` = folder in `sortida/`, `rename` = plain replacements on the file names, `sample` = the file that is analysed and calibrated for all. Refuses what series.py could not make: two files for one episode, two episodes with one output |
 | `/api/v1/titles/{id}/decisions` | `{rev (from the title's detail: digest of job.json),profile,crop?,tracks:[{tid,keep,name,language,default,forced,hi,commentary,original}],order:[tid]}` | writes job.json (atomic); typed mkvmerge args are built by the server. A new profile or crop sets the old samples and crops aside in `abans_<time>/`. 409 while this title runs, or when job.json has tracks added by hand. For a series: `groups:[{eps,tracks,order}]` instead of `tracks` and `order`, one per group and in the same order; the first one goes to `job` and the others to `overrides`. `layout` keeps the tracks each group had: `series` is refused if an episode has others now. 409 once an episode has begun |
 | `/api/v1/titles/{id}/approve` | `{crf,rankingHash}` | records that a person looked at the crops: a samples ranking approves the CRF (and writes it to job.json), `crops.txt` confirms the final ones; `{ep,rankingHash}` those of one episode of a series. With `reject:true` it records that the person saw loss: no approval, and final crops turn the verdict to "reject" until a later yes |
-| `/api/v1/titles/{id}/runs` | `{requestId,action,options}` | `action`: analyze, calibrate `{crfs?}` , crops `{crf?}` or, for a series, `{ep}` or `{missing:true}` (every episode without), or `{frames:[n],ep?}` for chosen frames of a finished encode (at most 24, kept in `crops_moments`), encode, verify, series. `analyze` = survey.py: `tools/analyze.py`, then every file is read whole for moments where picture or sound jump forward (gaps.py, 0.2 s or more), one line for each in the log. On a series that is being prepared, analyze (the sample in full, then picture and interlacing of every episode), calibrate and crops `{crf}` work on its sample. No free-form arguments, ever |
+| `/api/v1/titles/{id}/runs` | `{requestId,action,options}` | `action`: analyze, calibrate `{crfs?}` , crops `{crf?}` or, for a series, `{ep}` or `{missing:true}` (every episode without), or `{frames:[n],ep?}` for chosen frames of a finished encode (at most 24, kept in `crops_moments`), encode, verify, series. `analyze` = survey.py: `tools/analyze.py`, then every file is read whole for moments where picture or sound jump forward (gaps.py, 0.2 s or more), one line for each in the log. On a series that is being prepared, analyze (the sample in full, then picture and interlacing of every episode), calibrate and crops `{crf}` work on its sample. `calibrate` without `crfs`, on a film without a CRF, is `auto.py`: with x265 it goes down one CRF at a time, to 18, until one reaches the target. No free-form arguments, ever |
 | `/api/v1/titles/{id}/trim` | `{requestId,ep?,keep:[{from,to}]}` | keeps only these parts of a finished encode (frames, both included; at most 40, half a second or longer, not touching). Answers like `patch` |
 | `/api/v1/titles/{id}/patch` | `{requestId,ep?,crf,ranges:[{from,to}]}` | encodes some scenes again (first and last frame, both included; at most 40) and copies the rest: see below. Makes the new title, puts it in the queue and answers its `{id}`; the same `requestId` twice is one |
 | `/api/v1/describe` | `{auto?,lang?}` | saves the settings of the descriptions (`state/describe.json`) |
 | `/api/v1/titles/{id}/description` | `{text,final,lang}` | `final:false` keeps the draft of that language. `final:true` writes the description, once: 422 while something is missing, 409 when there is one already |
+| `/api/v1/pictures` | `{auto}` | saves the setting of the comparison pictures (`state/pictures.json`) |
+| `/api/v1/titles/{id}/pictures` | `{}` | makes them now, in the thread of the server: ask again with GET |
+| `/api/v1/titles/{id}/pictures/open` | `{}` | opens their folder in the file explorer |
+| `/api/v1/titles/{id}/pictures/block` | `{links,lang}` | `{block}`: the comparison for the description, from the links that a person pastes. Writes nothing; 422 when it is not one direct link for each picture |
 | `/api/v1/titles/{id}/leave` | `{leave}` | do not tell again of this cut (`state/left.json`), or do. A later cut is told |
 | `/api/v1/runs/{id}/stop` | `{}` | only runs we started and still identify exactly; kills the tree |
 | `/api/v1/titles/{id}/stop-after-episode` | `{}` | creates `STOP` |
@@ -106,6 +112,18 @@ comes from elsewhere. A conversion is told only with the proof its tool left. As
 leaves this PC. A title has one final description: it is the only one that `nas.py` sends, and it is never written over.
 `server/describe.py` makes the draft by itself, in a thread of its own, once an encode is verified (4K HDR: once its final crops are seen, because the text tells
 what was seen in them). Only what was verified after it was turned on, and never where there is a description already.
+
+## Comparison pictures
+`server/pictures.py`, for a page that shows comparisons (`[comparison=A, B]`, as UNIT3D writes them). From the final crops it takes the weakest scene, a dark one and three typical ones, and
+saves the whole frame of the source (cropped like the encode) and the same one of the encode. HDR10 is brought to a normal screen, both in the same way.
+They go to `sortida/<name>.comparativa/` (a series: beside its folder), which gets its name when it is whole and is never written over:
+`1a_source.png`, `1b_encode.png`, `2a_source.png`… and `comparativa.json`:
+```
+{version:1, pairs:[{kind:"weakest"|"dark"|"typical", ep|null, frame, time (s), hdr (it was converted), source, encode (names of the files)}]}
+```
+Made by itself once an encode is verified and has its crops, only for what was verified after it was turned on, and once: if a person takes the folder away, it is not made again
+unless asked. `nas.py` copies the folder beside the film or the series in `fets/`, with `comparativa.json` last: when it is there, all are. A problem with the pictures does not stop the film.
+Nothing here uploads a picture. Pasted links are matched by the names of the files when the host keeps them, else by their order.
 
 ## First start
 Only in the installed app (`FIRMAMENT_DATA` is set) when there is no working folder yet or a needed program is missing. `/` is then `setup.html`,

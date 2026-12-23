@@ -13,7 +13,7 @@ function pulse(a) {
 }
 export const ends = (now, eta) => { const d = new Date((now + eta) * 1000), t = d.toLocaleTimeString('ca', { hour: '2-digit', minute: '2-digit' }), days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date(now * 1000).setHours(0, 0, 0, 0)) / 864e5); return (days === 1 ? 'demà a les ' : days > 1 ? d.toLocaleDateString('ca', { weekday: 'long' }) + ' a les ' : 'cap a les ') + t; };
 /** The last line of a log, in words, when it says how far a calibration is. */
-const said = l => { const m = /^min\s+(\d+) .*?CRF ([\d.]+)\s+VMAF\s+([\d.]+)/.exec(l ?? ''); return m ? `Última prova: minut ${m[1]}, CRF ${m[2].replace('.', ',')}, VMAF ${num(+m[3], 1)}.` : null; };
+const said = l => { const down = /trying CRF (\d+)$/.exec(l ?? ''); if (down) return `Cap CRF mesurat no arriba a l’objectiu: ara prova el ${down[1]}.`; const m = /^min\s+(\d+) .*?CRF ([\d.]+)\s+VMAF\s+([\d.]+)/.exec(l ?? ''); return m ? `Última prova: minut ${m[1]}, CRF ${m[2].replace('.', ',')}, VMAF ${num(+m[3], 1)}.` : null; };
 export const toolName = t => TOOL[t] ?? t ?? 'Feina';
 
 /** A redraw must not start the movement again. */
