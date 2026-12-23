@@ -20,6 +20,10 @@ test('a fault while drawing is not told as a server that is down, and polling go
   const poll = watch(() => { seen++; throw new Error('drawing'); }, () => down++); await poll(); await poll();
   assert.ok(seen >= 2); assert.equal(down, 0);
 });
+test('a fault while telling that the server is down does not end the polling', async t => {
+  t.mock.method(console, 'error', () => {}); t.mock.method(globalThis, 'setTimeout', () => 0); globalThis.fetch = async () => { throw new Error('offline'); };
+  let down = 0; const poll = watch(() => {}, () => { down++; throw new Error('drawing'); }); await poll(); await poll(); assert.ok(down >= 2);
+});
 test('a server that answers with an error says which', async t => {
   t.mock.method(globalThis, 'setTimeout', () => 0); globalThis.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: { message: 'Blocat', code: 409 } }) });
   const said = []; await watch(() => {}, e => said.push([e.status, e.message]))(); assert.deepEqual(said[0], [409, 'Blocat']);

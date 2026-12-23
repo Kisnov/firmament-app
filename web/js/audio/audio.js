@@ -55,9 +55,12 @@ async function work(wid, help) {
   const el = h('div.sync'), $ = id => document.getElementById(id); let d, timer, hit = null, form = null, sent = false; const heard = new Set(store.list('heard:' + wid));
   const fail = e => notice(e.message ?? e, 12000), url = `/audio/${id(wid)}`;
   const start = async (body, btn) => { if (btn) btn.disabled = true; try { await post(`${url}/runs`, { requestId: crypto.randomUUID(), ...body }); await load(); } catch (e) { fail(e); if (btn) btn.disabled = false; } };
-  const load = async () => {
+  /** The next look. One that fails, whoever asked for it, is tried again. */
+  const later = ms => { clearTimeout(timer); timer = setTimeout(() => el.isConnected && load().catch(() => {}), ms); };
+  const load = () => look().catch(e => { later(4000); throw e; });
+  const look = async () => {
     clearTimeout(timer); const x = await get(url); d = x; d.ref.label = label(d.ref); d.dub.label = label(d.dub);
-    if (d.runId && bench?.player?.on) bench.toggle(); if (el.contains(document.activeElement) && document.activeElement.tagName === 'SELECT' && !d.runId) bench?.open(d); else show(); timer = setTimeout(() => el.isConnected && load().catch(() => { timer = setTimeout(load, 4000); }), d.runId ? 1000 : 8000);
+    if (d.runId && bench?.player?.on) bench.toggle(); if (el.contains(document.activeElement) && document.activeElement.tagName === 'SELECT' && !d.runId) bench?.open(d); else show(); later(d.runId ? 1000 : 8000);
   };
   const change = async plan => { try { const x = await post(`${url}/plan`, { rev: d.rev, ...plan }); bench.held = false; Object.assign(d, x); d.ref.label = label(d.ref); d.dub.label = label(d.dub); bench.open(d); draw(); } catch (e) { fail(e); bench.held = false; await load(); } };
   const fit = async (span = 1) => {

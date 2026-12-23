@@ -179,10 +179,13 @@ async function work(wid, source) {
       h('div.actions', h('a.btn', { href: '#/pistes' }, 'Fes una altra feina')),
       h('details.re', { open: redo, ontoggle: e => { redo = e.target.open; } }, h('summary', 'Canvia alguna cosa i fes-ne un altre'), form)] : [doubts() ?? lost() ?? (d.error ? h('p.note.bad', d.error) : null), form]].flat(9).filter(Boolean));
   };
-  const load = async () => {
+  /** The next look. One that fails, whoever asked for it, is tried again. */
+  const later = ms => { clearTimeout(timer); timer = setTimeout(() => el.isConnected && load().catch(() => {}), ms); };
+  const load = () => look().catch(e => { later(4000); throw e; });
+  const look = async () => {
     clearTimeout(timer); take(await get(url())); draw();                  // a short run may be over by now
-    if (d.runId) timer = setTimeout(() => el.isConnected && load().catch(() => { timer = setTimeout(load, 4000); }), 1000);
+    if (d.runId) later(1000);
   };
-  draw(); if (d.runId) timer = setTimeout(load, 500);
+  draw(); if (d.runId) later(500);
   return [el, Object.assign(h('span', { hidden: true }), { leave: flush })];
 }
