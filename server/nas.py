@@ -234,7 +234,10 @@ class Nas:
             elif item := next((i for i in items if i["state"] == "next"), None):
                 self.take(share, item)
             elif name := self.unshown():
-                self.note("sent", name, dict(self.of(name), pictures=self.show(share, name)))
+                shown = self.show(share, name)
+                with self.lock:
+                    if self.of(name)["state"] == "done":  # if it was sent again meanwhile, they go with it
+                        self.note("sent", name, dict(self.of(name), pictures=shown))
             else:
                 self.every = 30 if self.rows else QUIET
                 return

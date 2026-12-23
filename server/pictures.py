@@ -2,6 +2,7 @@
 in a folder of their own, and nothing here sends them anywhere: a person uploads them, and pastes the links."""
 from pathlib import Path
 import re
+import shutil
 import statistics
 import subprocess
 import time
@@ -92,7 +93,8 @@ def make(root, job, title, crops):
     require(not target.exists(), "Ja hi ha una carpeta d’imatges d’aquest títol.", 409)
     places = {e["ep"]: safe(job, job / "episodes" / e["ep"]) for e in title["episodes"]} if title["kind"] == "series" else {None: job}
     rows = [dict(r, ep=ep) for ep, path in places.items() for r in sorted(crops(path), key=lambda r: r["minute"] or 0)]
-    part, pairs = target.with_name(target.name + ".firmament.part"), []
+    part, pairs = safe(root, target.with_name(target.name + ".firmament.part")), []
+    shutil.rmtree(part, ignore_errors=True)  # what a failed try left
     for kind, row in choose(rows):
         if not (found := pair(root, places[row["ep"]], row["minute"])):
             continue

@@ -100,8 +100,9 @@ class Made(unittest.TestCase):
         self.assertFalse(self.folder.exists())  # a person took them away
         self.pictures.ask(self.job, self.titles[0])
         self.assertEqual(self.pictures.about(self.job, self.titles[0])["state"], "making")
+        write(self.folder.with_name(self.folder.name + ".firmament.part") / "3a_source.png", b"of a failed try")
         self.pictures.tick()
-        self.assertTrue((self.folder / LIST).is_file())
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), sorted([*NAMES, LIST]))
 
     def test_off_old_or_not_ready(self):
         self.pictures.data["since"] = 0
