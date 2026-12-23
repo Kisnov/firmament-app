@@ -416,6 +416,16 @@ class NasTests(unittest.TestCase):
             self.assertEqual((self.nas.of("Alba")["state"], note.read_bytes()), (state, text))
             write(note, b"Hola")
 
+    def test_sent_again_while_its_pictures_travel(self):
+        self.title()
+        again = lambda: self.nas.send(dict(name="Alba", verdict=dict(state="publish")), {})
+        again()
+        self.nas.tick()
+        write(self.root / "sortida/Alba.comparativa/comparativa.json", dict(version=1, pairs=[]))
+        with patch.object(self.nas, "show", side_effect=lambda *_: again() and "done"):
+            self.nas.tick()
+        self.assertEqual(self.nas.of("Alba")["state"], "waiting")
+
     def test_the_comparison_pictures_go_beside_it(self):
         self.title()
         ours, theirs = self.root / "sortida/Alba.comparativa", self.share / "fets/movies/Alba.comparativa"
