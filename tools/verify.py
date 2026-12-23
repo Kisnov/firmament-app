@@ -91,8 +91,9 @@ if st.get("dolby_vision"):
             log(f"n/a Dolby Vision t={t / 60:6.1f} min: no shot change in this window", LOG)
             continue
         checked += 1
-        best = max(corr, key=corr.get)
-        ok = best == 0 and corr[0] > 0.2
+        # Either sign: a shot that opens dark and flares up steps down where its average (the RPU) steps up.
+        best = max(corr, key=lambda k: abs(corr[k]))
+        ok = best == 0 and abs(corr[0]) > 0.2
         dv_bad += not ok
         log(f"{'OK ' if ok else 'BAD'} Dolby Vision t={t / 60:6.1f} min  RPU vs picture corr: "
             + " | ".join(f"{k:+d} {v:.2f}" for k, v in sorted(corr.items())), LOG)
