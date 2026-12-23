@@ -97,6 +97,11 @@ def launch(argv, cwd, log):
         kernel.CloseHandle(group)
 
 
+def gentle(argv, **options):
+    """subprocess.run, giving way to whoever uses the PC."""
+    return subprocess.run(argv, creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS, **options)
+
+
 def lock(file):
     """Hold this open file until it is closed; OSError if another one holds it."""
     msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)

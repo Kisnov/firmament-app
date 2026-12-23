@@ -319,7 +319,7 @@ class Runs:
             source = safe(self.root / "entrada", Path(cfg["source"]))
             require(source.is_file(), "No es troba la font.")
         if action == "analyze":
-            return ("survey", [str(source), data["source_dir"], data["pattern"]]) if series else ("analyze", [str(source), "--darkness"])
+            return "survey", [str(source), *([data["source_dir"], data["pattern"]] if series else [])]
         if not series:
             output = safe(self.root / "sortida", Path(cfg["output"]))
             require(output.suffix.lower() == ".mkv")

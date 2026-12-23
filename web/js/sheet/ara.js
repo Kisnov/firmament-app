@@ -59,7 +59,7 @@ export function ara(s, q, app) {
     h('input', { type: 'search', id: 'search', placeholder: 'Cerca entre tots els títols', 'aria-label': 'Cerca entre tots els títols', value: q, 'data-k': 'search' }),
     rows.length ? h('ul.titles', rows.map(t => h('li', h('a', { href: link(t.id) }, app.glyph(t.id, 34), h('span', h('span.name', t.name), h('span.muted.small', queued(s, t) ? turnOf(s, t) : describe(t, busy.has(t.id), wrong.get(t.id), s.now))), t.vmaf ? h('span.score', { style: { color: heat(t.vmaf.hmean) } }, h('small', 'VMAF '), num(t.vmaf.hmean, 1)) : null))))
       : h('p.muted', { style: { 'margin-top': '12px' } }, q ? `Cap títol amb «${q}».` : s.titles.length ? 'Tots són aquí dalt.' : 'Encara no hi ha cap títol. Comença amb «Nou títol».'),
-    h('p.muted.small', { style: { 'margin-top': '22px' } }, `${size(s.disk.free)} lliures al disc. `, h('a.quiet', { href: '#/nas' }, s.nas.state === 'off' ? 'Connecta la carpeta del NAS' : 'Carpeta del NAS')),
+    h('p.muted.small', { style: { 'margin-top': '22px' } }, `${size(s.disk.free)} lliures al disc. `, h('a.quiet', { href: '#/nas' }, s.nas.state === 'off' ? 'Connecta la carpeta del NAS' : 'Carpeta del NAS'), ' ', h('a.quiet', { href: '#/configuracio' }, 'Configuració')),
     bell(app, true),
   ];
 }

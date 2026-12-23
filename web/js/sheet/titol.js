@@ -181,7 +181,7 @@ function step(k, ctx) { const other = line(ctx.snap) && k !== 'decisions' && !LI
 function body(k, ctx) {
   const { title: t, detail: d, app } = ctx, all = t.kind === 'series', B = (text, action, o = {}, cls = '.btn.main') => h('button' + cls, { onclick: () => go(t, action, o, app) }, verb(ctx.snap, text, action, o)), acts = (...b) => h('div.actions', b);
   switch (k) {
-    case 'source': return [h('p.muted', all ? 'Mira retall i entrellaçat de tots els episodis, i HDR, gra i defectes de l’episodi de mostra. No els modifica.' : 'Mira retall, entrellaçat, HDR, gra i defectes de la font. No la modifica.'), acts(B(all ? 'Analitza els episodis' : 'Analitza la font', 'analyze'), h('a.btn', { href: '#/decisions/' + E(t.id) }, 'Passa a les decisions'))];
+    case 'source': return [h('p.muted', all ? 'Mira retall, entrellaçat i si falta cap tros a tots els episodis, i HDR, gra i defectes de l’episodi de mostra. No els modifica.' : 'Mira retall, entrellaçat, HDR, gra, defectes i si falta cap tros de la font. No la modifica.'), acts(B(all ? 'Analitza els episodis' : 'Analitza la font', 'analyze'), h('a.btn', { href: '#/decisions/' + E(t.id) }, 'Passa a les decisions'))];
     case 'decisions': return [h('p.muted', 'Perfil, retall i pistes. Són teves: Firmament proposa, però no decideix.'), known(app), acts(h('a.btn.main', { href: '#/decisions/' + E(t.id) }, 'Obre les decisions'), B('Torna a analitzar', 'analyze', {}, '.btn'))];
     case 'calibrate': return [h('p.muted', `Tria les mostres ${all ? 'dins de l’episodi de mostra' : 'de la font'}, les encoda amb diversos CRF i en mesura la qualitat.${old(d)}`), acts(B('Calibra', 'calibrate'), h('a.btn', { href: '#/decisions/' + E(t.id) }, 'Revisa les decisions'))];
     case 'crf': return d ? crf(ctx) : null;

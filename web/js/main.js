@@ -1,4 +1,4 @@
-// State, address, keyboard. The address is the truth: #/t/<title>/<episode>/<frame>, #/crops/<title>/<set>/<n>, #/mira/<title>/<episode or ->/<second>, #/nou, #/serie/<source>, #/decisions/<title>, #/audio/<id>, #/pistes/<id>, #/nas; #/ is Inici and #/cel the sky
+// State, address, keyboard. The address is the truth: #/t/<title>/<episode>/<frame>, #/crops/<title>/<set>/<n>, #/mira/<title>/<episode or ->/<second>, #/nou, #/serie/<source>, #/decisions/<title>, #/audio/<id>, #/pistes/<id>, #/nas, #/configuracio; #/ is Inici and #/cel the sky
 import { h, num, pct, clock, span, heat, ask, dialog, notice, lasting, say, store, lower } from './ui.js';
 import { get, post, stars, watch, id } from './api.js';
 import { Sky } from './sky/engine.js';
@@ -14,6 +14,7 @@ import { nou, decisions } from './sheet/nou.js';
 import { descripcio } from './sheet/descripcio.js';
 import { serie, turns } from './sheet/serie.js';
 import { nas, turnOf } from './sheet/cua.js';
+import { config } from './sheet/config.js';
 import { pistes } from './sheet/pistes.js';
 import { audio, closeBench, benchKey } from './audio/audio.js';
 import { weakOf } from './ribbon.js';
@@ -32,7 +33,7 @@ const parse = () => {
   if (p[0] === 'serie' && p[1]) return { page: 'serie', source: p[1] };
   if (p[0] === 'decisions') return { page: 'decisions', title: p[1] };
   if (p[0] === 'descripcio') return { page: 'descripcio', title: p[1] };
-  if (p[0] === 'nas') return { page: 'nas' };
+  if (p[0] === 'nas' || p[0] === 'configuracio') return { page: p[0] };
   if (p[0] === 'audio') return { page: 'audio', id: p[1] || null, ref: p[2], dub: p[3] };
   if (p[0] === 'pistes') return { page: 'pistes', id: p[1] || null, ...(p[1] === 'nou' ? { source: p[2] } : { add: p[2], source: p[3] }) };
   return { page: p[0] === 'cel' ? 'ara' : 'inici' };
@@ -78,7 +79,7 @@ function parent() {
   return r.page === 'inici' ? null : r.page === 'ara' || base === '#/' ? ['Inici', '#/'] : ['Cel', base];
 }
 function up() { const p = parent(); if (p) location.hash = p[1]; }
-const FORMS = new Set(['nou', 'serie', 'decisions', 'descripcio', 'audio', 'pistes', 'nas']);
+const FORMS = new Set(['nou', 'serie', 'decisions', 'descripcio', 'audio', 'pistes', 'nas', 'configuracio']);
 const dirty = () => !!form?.at(-1)?.dirty?.();
 let back = null;
 async function navigate() {
@@ -88,7 +89,7 @@ async function navigate() {
   form?.at(-1)?.leave?.(); back = location.hash; const old = route; route = parse(); form = null; if (route.page === 'inici' || route.page === 'ara') base = route.page === 'ara' ? '#/cel' : '#/';
   const over = r => r.page === 'crops' || r.page === 'mira'; if (!over(route)) from = null; else if (!over(old)) from = snap && (old.page === 'inici' || old.page === 'ara') ? base : null;      // a film opened from Inici or from a note goes back there
   document.body.classList.toggle('home', route.page === 'inici'); document.body.classList.toggle('all', route.page === 'ara'); if (season?.key === 'nou') season = null;
-  document.body.classList.toggle('wide', route.page === 'decisions' || route.page === 'descripcio'); document.body.classList.toggle('desc', route.page === 'descripcio'); document.body.classList.toggle('tuning', route.page === 'pistes'); document.body.classList.toggle('form', ['nou', 'serie', 'nas', 'pistes'].includes(route.page) || (route.page === 'audio' && (!route.id || route.id === 'nou')));
+  document.body.classList.toggle('wide', route.page === 'decisions' || route.page === 'descripcio'); document.body.classList.toggle('desc', route.page === 'descripcio'); document.body.classList.toggle('tuning', route.page === 'pistes'); document.body.classList.toggle('form', ['nou', 'serie', 'nas', 'configuracio', 'pistes'].includes(route.page) || (route.page === 'audio' && (!route.id || route.id === 'nou')));
   if (route.page !== 't') document.body.classList.remove('unlit');
   if (route.page !== 'crops') crops.close(); if (route.page !== 'mira') player.close(); closeBench();
   for (const n of [$('sky-area'), $('sheet')]) n.inert = route.page === 'crops' || route.page === 'mira';
@@ -96,7 +97,7 @@ async function navigate() {
   inset(); if (snap) place(); aim(old.page === 'crops' || old.page === 'mira' ? 0 : undefined);
   if (FORMS.has(route.page)) {
     const mine = route; form = [h('p.muted', 'Llegint.')]; render(true);
-    try { const f = route.page === 'audio' ? await audio(route, () => help('audio')) : route.page === 'pistes' ? await pistes(route) : route.page === 'nas' ? nas(app) : route.page === 'nou' ? await nou(route.source, poll, app) : route.page === 'serie' ? await serie(route.source, poll, app) : titleOf(route.title) ? route.page === 'descripcio' ? await descripcio(titleOf(route.title), app) : await decisions(titleOf(route.title), poll, app) : [h('p.note.bad', 'Aquest títol no existeix.')]; if (route === mine) { form = f; render(true); if (snap && !$('dialog').open && !$('sheet').contains(document.activeElement)) $('sheet').focus({ preventScroll: true }); } else if (route.page !== 'audio') closeBench(); }
+    try { const f = route.page === 'audio' ? await audio(route, () => help('audio')) : route.page === 'pistes' ? await pistes(route) : route.page === 'nas' ? nas(app) : route.page === 'configuracio' ? config(app) : route.page === 'nou' ? await nou(route.source, poll, app) : route.page === 'serie' ? await serie(route.source, poll, app) : titleOf(route.title) ? route.page === 'descripcio' ? await descripcio(titleOf(route.title), app) : await decisions(titleOf(route.title), poll, app) : [h('p.note.bad', 'Aquest títol no existeix.')]; if (route === mine) { form = f; render(true); if (snap && !$('dialog').open && !$('sheet').contains(document.activeElement)) $('sheet').focus({ preventScroll: true }); } else if (route.page !== 'audio') closeBench(); }
     catch (e) { if (route === mine) { form = [h('p.note.bad', e.message), h('div.actions', h('button.btn', { onclick: navigate }, 'Torna-ho a provar'))]; render(true); } }
     if (route === mine && route.title) loadDetail();
   } else { const same = old.title === route.title && (old.page === 'crops' || old.page === 'mira' || (old.ep === route.ep && old.page === route.page)); render(!same); loadDetail(); if (!same && snap && !$('dialog').open) $('sheet').focus({ preventScroll: true }); }   // back from the crops, or another scene: same place

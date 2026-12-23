@@ -74,8 +74,9 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
 - **Cut.** Take parts out of a finished encode while looking at its frames: sound, subtitles and chapters are cut too, and everything is copied
   but the few frames beside each cut. It is a new file; the first one is not touched.
 - **Compare it.** The final crops open with a bar to drag over the picture: source on the left, encode on the right. Also side by side, in turns, or the difference.
-- **The description to publish it.** Once an encode is verified, a draft in Spanish with its measures, tracks and samples filled in. What only you
-  know (the edition, the director, why that CRF) is asked for, one box each; it cannot be called finished while something is missing.
+- **The description to publish it.** When an encode is verified, its draft is made by itself, with its measures, tracks and samples filled in, in
+  Spanish, Catalan or English. What only you know (the edition, the director, why that CRF) is asked for, one box each; it cannot be called finished while
+  something is missing. *Configuració* turns it off and chooses the language; each title can have another.
 - **Watch it.** A finished film or episode plays in the page, from any moment, with its sound and text subtitles. Its time bar draws the
   VMAF of the whole of it, hanging lower where more is lost, and two buttons go from one weak moment to another. It is the encode's own
   picture, not compressed again; when what you see differs from the file (a browser without HEVC, HDR on a normal screen, another size), it says so.
@@ -83,6 +84,9 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
   audio track says its own weight. A plain DTS beside a DTS-HD in the same language is pointed out; you decide.
 - **A source that was already encoded.** If x264 or x265 left its mark in the video, the app says so when you add the title. It is a
   clue, not a proof, and it blocks nothing; no mark does not mean that it is a remux.
+- **What the source lacks.** The analysis reads the whole file and says at which moments its picture or its sound jump forward, and for how long:
+  the VMAF cannot see it. No jump does not prove that it is whole. The decisions also say when HDR10+ will be lost, and which episodes have no chapters.
+- **What a subtitle says.** Every subtitle track says how many lines it holds, and one of text shows some of them before you choose.
 - **Dolby Vision is tried first.** Before a 4K film with Dolby Vision is encoded, its metadata is read whole and put into a short clip. A
   source that cannot be used stops there, in minutes; a pass does not promise that the whole film will be right. Not yet for series.
 - **Desktop notices.** If you turn them on, the browser tells you when a run ends, fails or needs you, as long as the page is open somewhere.

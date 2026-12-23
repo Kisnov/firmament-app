@@ -51,6 +51,11 @@ class SystemTests(unittest.TestCase):
         self.assertFalse(alive(inner))
         self.assertFalse(system.process(record))
 
+    def test_gentle_gives_way(self):
+        code = "import ctypes as C; k = C.WinDLL('kernel32'); k.GetCurrentProcess.restype = C.c_void_p; print(k.GetPriorityClass(C.c_void_p(k.GetCurrentProcess())))" if system.WINDOWS else "import os; print(os.nice(0))"
+        level = int(system.gentle([sys.executable, "-c", code], capture_output=True, check=True).stdout)
+        self.assertEqual(level, 0x4000) if system.WINDOWS else self.assertGreaterEqual(level, 5)
+
     def test_lock_has_one_owner(self):
         with (self.root / "x.lock").open("a+b") as one, (self.root / "x.lock").open("a+b") as two:
             system.lock(one)

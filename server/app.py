@@ -10,8 +10,9 @@ import threading
 import time
 import traceback
 
-from . import play, release, scenes, serie, sources, weight
+from . import play, release, scenes, serie, sources, subs, weight
 from .base import Error, digest, ident, read, require, restore, safe, write
+from .describe import Describe
 from .nas import Nas
 from .queue import Queue
 from .reader import Reader, length, work
@@ -55,6 +56,7 @@ class App:
         self.nas = Nas(root, state, lambda: self.fresh()["titles"])
         self.lock = threading.RLock()
         self.writes = threading.Lock()
+        self.describe = Describe(root, state, lambda: self.fresh()["titles"], self.writes)
         self.until = 0
         self.history = safe(state, state / "history.json")
         self.saved = restore(self.history, {}, "l’historial de títols", self.runs.lost)
@@ -92,7 +94,7 @@ class App:
                 part.wake.wait(part.every)
                 part.wake.clear()
 
-        for part in (self.queue, self.nas):
+        for part in (self.queue, self.nas, self.describe):
             threading.Thread(target=keep, args=(part,), daemon=True).start()
         return True
 
@@ -145,7 +147,7 @@ class App:
             self.sky.finish(gone)
             with self.sky.lock:
                 result["alerts"].extend(self.sky.errors.values())
-                result["alerts"].extend([*self.runs.lost, *self.nas.lost, *self.sky.lost])
+                result["alerts"].extend([*self.runs.lost, *self.nas.lost, *self.describe.lost, *self.sky.lost])
                 result["sky"] = dict(ready=len(self.sky.entries), total=len(self.sky.pending)-len(self.sky.errors))
             left = self.leaves
             result["titles"] = [dict(t, nas=self.nas.about(t), cut=t.get("cut") and dict(t["cut"], leave=left.get(t["id"]) == t["cut"]["at"]))
@@ -155,7 +157,7 @@ class App:
                     result["alerts"].append(dict(titleId=title["id"], level="bad", text="No ha sortit cap al NAS. " + title["nas"]["reason"]))
             line = self.queue.view()
             line["items"] = [self.ahead(i) if i["state"] == "waiting" else i for i in line["items"]]
-            result.update(queue=line, nas=self.nas.view(used))
+            result.update(queue=line, nas=self.nas.view(used), describe=self.describe.view())
             usage = shutil.disk_usage(self.root)
             result.update(rev=revision(configs), now=time.time(),
                           health=dict(root=str(self.root), inJob=self.runs.in_job, version="1"),
@@ -219,9 +221,9 @@ class App:
                     config = info["config"]
                     source = Path(config["source_dir"]) / config["sample"] if "sample" in config else config.get("source")
                 # Out of the lock: the first look at the files of a long series takes a while.
-                return dict(info, description=release.about(job, info["title"]), proposed=self.nas.origin(source), length=length(config), weight=weight.of(self.root, job, info))
+                return dict(info, description=release.about(job, info["title"], self.describe.data["lang"]), proposed=self.nas.origin(source), length=length(config), weight=weight.of(self.root, job, info))
             case ["titles", key, "description"]:
-                return release.get(*self.whole(key), "new" in query)
+                return release.get(*self.whole(key), self.describe.data["lang"], query.get("lang", [None])[0], "new" in query)
             case ["titles", key, "film"]:
                 return scenes.film(self.root, self.job(key), query.get("ep", [None])[0])
             case ["titles", key, "frame"]:
@@ -230,6 +232,8 @@ class App:
                 return play.get(self.root, self.job(key), rest, {k: v[0] for k, v in query.items()})
             case ["titles", key, "episodes"]:
                 return serie.episodes(self.root, self.job(key))
+            case ["titles", key, "subs"]:
+                return subs.get(self.root, self.job(key), query.get("ep", [None])[0], number(query, "tid", -1))
             case ["titles", key, "poster"]:
                 return scenes.poster(self.root, self.state, self.job(key), query.get("ep", [None])[0])
             case ["sky"]:
@@ -315,6 +319,8 @@ class App:
                         return self.queue.move(key, body.get("to"))
                     case ["nas"]:
                         return self.nas.settings(body)
+                    case ["describe"]:
+                        return self.describe.settings(body)
                     case ["runs", key, "stop"]:
                         with self.queue.lock:
                             result = self.runs.post(None, "stop", body, key)
