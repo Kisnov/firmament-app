@@ -28,6 +28,18 @@ def folder(root, job):
     return safe(root / "sortida", out.with_name((out.name if series else out.stem) + END))
 
 
+def partial(target):
+    return target.with_name(target.name + ".firmament.part")
+
+
+def one(listed, folder, name):
+    """One of the pictures of the list, as it is."""
+    require(any(name in (p["source"], p["encode"]) for p in listed), "Aquesta imatge no hi és.", 404)
+    path = safe(folder, folder / name)
+    require(path.is_file(), "Aquesta imatge ja no hi és.", 404)
+    return path.read_bytes()
+
+
 def choose(rows):
     """rows: the final crops, [dict(ep, minute, m, level)] in the order of the film. The weakest, a dark one and some typical ones."""
     rows, chosen = [r for r in rows if r["minute"] is not None], []
@@ -68,7 +80,7 @@ def pair(root, job, minute):
     """(frame, seconds, whether it was HDR, picture of the source, picture of the encode), or None where there is nothing to see."""
     config = read(safe(job, job / "job.json"), {})
     source, output = safe(root / "entrada", Path(config["source"])), safe(root / "sortida", Path(config["output"]))
-    require(source.is_file(), "La font ja no hi és, i cal per treure les imatges.", 409)
+    require(source.is_file(), "La font ja no hi és, i cal per fer les imatges.", 409)
     require(output.is_file(), "El fitxer encodat ja no hi és.", 409)
     (theirs, _), (ours, _) = video(source), video(output)
     fps, start = _number(ours["r_frame_rate"]), _number(ours.get("start_time")) or 0
@@ -93,8 +105,9 @@ def make(root, job, title, crops):
     require(not target.exists(), "Ja hi ha una carpeta d’imatges d’aquest títol.", 409)
     places = {e["ep"]: safe(job, job / "episodes" / e["ep"]) for e in title["episodes"]} if title["kind"] == "series" else {None: job}
     rows = [dict(r, ep=ep) for ep, path in places.items() for r in sorted(crops(path), key=lambda r: r["minute"] or 0)]
-    part, pairs = safe(root, target.with_name(target.name + ".firmament.part")), []
+    part, pairs = safe(root, partial(target)), []
     shutil.rmtree(part, ignore_errors=True)  # what a failed try left
+    write(part / LIST, dict(version=1, pairs=[]))
     for kind, row in choose(rows):
         if not (found := pair(root, places[row["ep"]], row["minute"])):
             continue
@@ -103,8 +116,8 @@ def make(root, job, title, crops):
         for name, data in zip(names, both):
             write(safe(root, part / name), data)
         pairs.append(dict(kind=kind, ep=row["ep"], frame=frame, time=round(seconds, 3), hdr=hdr, source=names[0], encode=names[1]))
+        write(part / LIST, dict(version=1, pairs=pairs))
     require(pairs, "No s’ha trobat cap escena amb prou imatge per comparar.")
-    write(part / LIST, dict(version=1, pairs=pairs))
     move_new(part, target)
 
 
@@ -152,7 +165,7 @@ class Pictures(Describe):
         return release.ready(title) and (all(e["cropsDone"] for e in title["episodes"]) if title["kind"] == "series" else title["cropsDone"])
 
     def about(self, job, title):
-        """{state: "done" | "making" | "new" | "failed", folder, pairs, stale, reason}, or None while there is nothing to compare."""
+        """{state: "done" | "making" | "new" | "failed", folder, pairs (while making, the ones made so far), stale, reason}, or None while there is nothing to compare."""
         try:
             path = folder(self.root, job)
         except (KeyError, TypeError):
@@ -161,11 +174,12 @@ class Pictures(Describe):
         if not listed and not self.ready(title):
             return None
         state = "done" if listed else "making" if ident(job) in self.asked or self.now == job else "failed" if job in self.why else "new"
-        return dict(state=state, folder=str(path), pairs=listed["pairs"] if listed else [], stale=bool(listed and release.stamp(path / LIST) < release.checked(job)),
+        return dict(state=state, folder=str(path), pairs=(listed or state == "making" and read(partial(path) / LIST, None) or {}).get("pairs", []),
+                    stale=bool(listed and release.stamp(path / LIST) < release.checked(job)),
                     reason=self.why[job] if state == "failed" else None)
 
     def ask(self, job, title):
-        require(self.ready(title), "Les imatges es treuen quan l’encode està verificat i té els crops finals.", 409)
+        require(self.ready(title), "Les imatges es fan quan l’encode està verificat i té els crops finals.", 409)
         self.asked.add(ident(job))
         self.wake.set()
         return self.about(job, title)
@@ -190,7 +204,7 @@ class Pictures(Describe):
             raise
         except Exception as exc:
             self.asked.discard(ident(job))
-            self.why[job] = exc.message if isinstance(exc, Error) else "No s’han pogut treure les imatges. Mira si queda espai al disc."
+            self.why[job] = exc.message if isinstance(exc, Error) else "No s’han pogut fer les imatges. Mira si queda espai al disc."
             raise
         finally:
             self.now = None

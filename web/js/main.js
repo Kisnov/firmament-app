@@ -47,7 +47,7 @@ const weak = new Map(), hides = () => store.list('hides');
 const app = {
   get snap() { return snap; },
   render, refresh: async () => { await poll(); detailKey = null; await loadDetail(); },
-  measured: x => measured.find(e => e.id === (x?.id ?? x)),
+  entry: (title, ep) => entryOf({ title, ep }), measured: x => measured.find(e => e.id === (x?.id ?? x)),
   low: id => { const i = sky?.items.get(id); return i?.vm && !i.live && i.count ? i.bad / i.count : null; },
   raw: x => { const i = sky?.items.get(x); return i?.live ? null : i?.raw; },
   /** Its weak moments, in order: null until they are read. */
@@ -67,7 +67,8 @@ const app = {
 function parent() {
   const r = route, name = titleOf(r.title)?.name ?? 'Títol';
   if (from && (r.page === 'crops' || r.page === 'mira')) return [from === '#/' ? 'Inici' : 'Cel', from];
-  if (['crops', 'decisions', 'descripcio'].includes(r.page)) return [name, link(r.title)];
+  if (r.page === 'descripcio') return ['Torna al títol', link(r.title)];         // its name is under the heading
+  if (r.page === 'crops' || r.page === 'decisions') return [name, link(r.title)];
   if (r.page === 'mira') return [r.ep ?? name, link(r.title, r.ep ?? undefined)];
   if (r.page === 'serie' || (r.page === 'nou' && r.source)) return ['Nou títol', '#/nou'];
   if (r.page === 'audio' && r.up) return ['Les pistes', r.up];                  // it measures for a tracks work

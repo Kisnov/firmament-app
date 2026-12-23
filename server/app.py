@@ -228,6 +228,10 @@ class App:
                 return release.get(*self.whole(key), self.describe.data["lang"], query.get("lang", [None])[0], "new" in query)
             case ["titles", key, "pictures"]:
                 return self.pictures.about(*self.whole(key))
+            case ["titles", key, "pictures", name]:
+                said = self.pictures.about(*self.whole(key)) or dict(pairs=[], folder="", state="new")
+                path = Path(said["folder"])
+                return pictures.one(said["pairs"], pictures.partial(path) if said["state"] == "making" else path, name)
             case ["titles", key, "film"]:
                 return scenes.film(self.root, self.job(key), query.get("ep", [None])[0])
             case ["titles", key, "frame"]:
