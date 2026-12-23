@@ -93,6 +93,14 @@ class SystemTests(unittest.TestCase):
                     system.move_new(self.root / "a", self.root / "b")
                 system.move_new(self.root / "a", self.root / f"to {links}")
                 self.assertEqual(((self.root / f"to {links}").read_text(), (self.root / "b").read_text(), (self.root / "a").exists()), ("a", "b", False))
+        with patch("server.posix.ctypes.CDLL", return_value=old), patch("server.posix.ctypes.get_errno", return_value=errno.EOPNOTSUPP):  # and a folder
+            for name in "xy":
+                (self.root / name).mkdir()
+                (self.root / name / "inside").write_text(name)
+            with self.assertRaises(FileExistsError):
+                system.move_new(self.root / "x", self.root / "y")
+            system.move_new(self.root / "x", self.root / "z")
+        self.assertEqual(((self.root / "z/inside").read_text(), (self.root / "y/inside").read_text(), (self.root / "x").exists()), ("x", "y", False))
 
     @unittest.skipUnless(sys.platform == "linux", "the folders of the Linux trash")
     def test_trash(self):

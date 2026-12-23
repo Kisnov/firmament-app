@@ -9,6 +9,7 @@ Frames are numbered in the order they are shown. A new piece must begin and end 
 Nothing is trusted: every copied packet is compared with the old one, and every frame must keep its time. Then the joints are verified,
 only the new frames are measured (a frame that is byte for byte the old one keeps its VMAF), and the crops are made.
 """
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -148,14 +149,14 @@ def measure(c, folder, job, news):
     if len(frames) != total:
         print("The old VMAF is not of this file: left out", flush=True)
         return None
-    src, out = c.video_info(job["source"]), c.video_info(job["output"])
+    src, out, shown = c.video_info(job["source"]), c.video_info(job["output"]), c.frame_times(job["output"])
     changed = {i for p in news for i in range(p["first"], p["last"])}
     for p in news:
         # A few copied frames on each side: motion looks at its neighbours, and they must score what they scored.
         a, b = max(0, p["first"] - 8), min(total, p["last"] + 8)
-        at = lambda info: info["first_pts"] + (a - .5) * info["fdur"]
+        at = lambda info: info["first_pts"] + shown[a] - shown[0] - info["fdur"] / 2
         n = c.vmaf_pairs(job["output"], job["source"], crop=job.get("crop"), ss=max(0, at(out)), ref_ss=max(0, at(src)),
-                         t=(b - a - .25) * src["fdur"], log="vmaf_piece.json")["frames"]
+                         t=shown[b - 1] - shown[a] + .75 * src["fdur"], log="vmaf_piece.json")["frames"]
         rows = json.loads(Path("vmaf_piece.json").read_text(encoding="utf-8"))["frames"]
         if n != b - a:
             raise RuntimeError(f"VMAF measured {n} frames, expected {b - a}")
@@ -233,7 +234,9 @@ def build(c, folder, job, what, planned, rest=None):
     dv, tags = bool(was.get("dolby_vision")), was.get("source_tags") or ""  # the new pieces take the colours as the old ones did
     enc = c.encoder_of(job)
     width = int(job["crop"].split(":")[0]) if job.get("crop") else info["width"]
-    edge = lambda k: info["first_pts"] + (k - .5) * info["fdur"]
+    # Half a frame before frame k of the old video, that has the times of the source: where the source jumps, k / fps is another frame.
+    offset = info["first_pts"] - old_times[0]
+    edge = lambda k: offset + (old_times[k] - info["fdur"] / 2 if k < len(old_times) else old_times[-1] + info["fdur"] / 2)
     names = []
     for i, p in enumerate(pieces):
         name = work / f"piece_{i:03}.mkv"
@@ -341,7 +344,7 @@ def build(c, folder, job, what, planned, rest=None):
     except FileExistsError:
         stop("the output exists already")
     # verify.py looks at 10 s around each joint, from 5 s before it
-    joints = [max(info["first_pts"] + 5.1, edge(k)) for k in starts[1:]]
+    joints = [max(info["first_pts"] + 5.1, offset + times[k] - info["fdur"] / 2) for k in starts[1:]]
     (folder / "encode_state.json").write_text(json.dumps(dict(
         total_frames=total, new_frames=fresh, dolby_vision=dv, source_tags=tags, boundaries_s=joints, pieces=pieces), indent=1), encoding="utf-8")
     log(f"DONE: {out}")
@@ -370,12 +373,15 @@ def inject(c, folder, base, part, first, count, total, fps):
     drop = [f"{a}-{b - 1}" for a, b in ((0, first), (first + count, total)) if b > a]
     edit.write_text(json.dumps({"remove": drop}), encoding="utf-8")
     c.run([c.DOVI_TOOL, "editor", "-i", str(rpu), "-j", str(edit), "-o", str(cut)])
+    shown = c.exact_times([t * 1000 for t in c.frame_times(part)], 1000 / float(Fraction(fps)))
     c.run([c.MKVEXTRACT, part, "tracks", f"0:{plain}"])
     c.run([c.DOVI_TOOL, "inject-rpu", "-i", str(plain), "--rpu-in", str(cut), "-o", str(full)])
     if count < 3:  # too little for mkvmerge to know what it is; so few are shown in the order they are stored
         c.run([c.FFMPEG, "-v", "error", "-f", "hevc", "-framerate", fps, "-i", str(full), "-c", "copy", "-bsf:v", f"setts=ts=N/({fps})/TB", "-y", part])
         return
-    r = c.run([c.MKVMERGE, "-q", "-o", part, "--default-duration", f"0:{fps}p", str(full)], check=False)
+    times = folder / "piece_times.txt"  # a bare HEVC has none, and the source may jump inside the piece
+    times.write_text("# timestamp format v2\n" + "".join(f"{t:.6f}\n" for t in shown), encoding="utf-8")
+    r = c.run([c.MKVMERGE, "-q", "-o", part, "--timestamps", f"0:{times}", str(full)], check=False)
     if r.returncode >= 2:
         raise RuntimeError("mkvmerge: " + r.stdout[-500:])
 

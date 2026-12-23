@@ -10,15 +10,16 @@ import threading
 import time
 import traceback
 
-from . import play, release, scenes, serie, sources, subs, weight
+from . import pictures, play, release, scenes, serie, sources, subs, weight
 from .base import Error, digest, ident, read, require, restore, safe, write
 from .describe import Describe
 from .nas import Nas
+from .pictures import Pictures
 from .queue import Queue
 from .reader import Reader, length, work
 from .runs import Runs
 from .sky import Sky
-from .system import lock
+from .system import lock, show
 
 
 def revision(value):
@@ -57,6 +58,7 @@ class App:
         self.lock = threading.RLock()
         self.writes = threading.Lock()
         self.describe = Describe(root, state, lambda: self.fresh()["titles"], self.writes)
+        self.pictures = Pictures(root, state, lambda: self.fresh()["titles"], self.writes, self.reader.crop_items)
         self.until = 0
         self.history = safe(state, state / "history.json")
         self.saved = restore(self.history, {}, "l’historial de títols", self.runs.lost)
@@ -94,7 +96,7 @@ class App:
                 part.wake.wait(part.every)
                 part.wake.clear()
 
-        for part in (self.queue, self.nas, self.describe):
+        for part in (self.queue, self.nas, self.describe, self.pictures):
             threading.Thread(target=keep, args=(part,), daemon=True).start()
         return True
 
@@ -147,7 +149,7 @@ class App:
             self.sky.finish(gone)
             with self.sky.lock:
                 result["alerts"].extend(self.sky.errors.values())
-                result["alerts"].extend([*self.runs.lost, *self.nas.lost, *self.describe.lost, *self.sky.lost])
+                result["alerts"].extend([*self.runs.lost, *self.nas.lost, *self.describe.lost, *self.pictures.lost, *self.sky.lost])
                 result["sky"] = dict(ready=len(self.sky.entries), total=len(self.sky.pending)-len(self.sky.errors))
             left = self.leaves
             result["titles"] = [dict(t, nas=self.nas.about(t), cut=t.get("cut") and dict(t["cut"], leave=left.get(t["id"]) == t["cut"]["at"]))
@@ -157,7 +159,7 @@ class App:
                     result["alerts"].append(dict(titleId=title["id"], level="bad", text="No ha sortit cap al NAS. " + title["nas"]["reason"]))
             line = self.queue.view()
             line["items"] = [self.ahead(i) if i["state"] == "waiting" else i for i in line["items"]]
-            result.update(queue=line, nas=self.nas.view(used), describe=self.describe.view())
+            result.update(queue=line, nas=self.nas.view(used), describe=self.describe.view(), pictures=self.pictures.view())
             usage = shutil.disk_usage(self.root)
             result.update(rev=revision(configs), now=time.time(),
                           health=dict(root=str(self.root), inJob=self.runs.in_job, version="1"),
@@ -224,6 +226,8 @@ class App:
                 return dict(info, description=release.about(job, info["title"], self.describe.data["lang"]), proposed=self.nas.origin(source), length=length(config), weight=weight.of(self.root, job, info))
             case ["titles", key, "description"]:
                 return release.get(*self.whole(key), self.describe.data["lang"], query.get("lang", [None])[0], "new" in query)
+            case ["titles", key, "pictures"]:
+                return self.pictures.about(*self.whole(key))
             case ["titles", key, "film"]:
                 return scenes.film(self.root, self.job(key), query.get("ep", [None])[0])
             case ["titles", key, "frame"]:
@@ -307,6 +311,19 @@ class App:
                         return self.leave(ident(self.job(key)), body)
                     case ["titles", key, "description"]:
                         return release.post(*self.whole(key), body)
+                    case ["titles", key, "pictures", *rest] if rest in ([], ["open"], ["block"]):
+                        job, title = self.whole(key)
+                        if not rest:
+                            return self.pictures.ask(job, title)
+                        said = self.pictures.about(job, title)
+                        require(said and said["pairs"], "Aquest títol encara no té imatges.", 409)
+                        if rest == ["block"]:
+                            return {"block": pictures.block(said, body)}
+                        try:
+                            show(said["folder"])
+                        except OSError:
+                            raise Error(409, "No s’ha pogut obrir la carpeta. Obre-la tu: el camí és a la pàgina.") from None
+                        return {}
                     case ["titles", key, "send"]:
                         return self.nas.send(next(t for t in self.fresh()["titles"] if t["id"] == ident(self.job(key))), body)
                     case ["queue", "pause"]:
@@ -319,6 +336,8 @@ class App:
                         return self.queue.move(key, body.get("to"))
                     case ["nas"]:
                         return self.nas.settings(body)
+                    case ["pictures"]:
+                        return self.pictures.settings(body)
                     case ["describe"]:
                         return self.describe.settings(body)
                     case ["runs", key, "stop"]:

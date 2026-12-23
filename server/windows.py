@@ -156,6 +156,11 @@ def recycle(path):
     return done == [0] and not op.aborted
 
 
+def show(path):
+    """Opens a folder in the file explorer."""
+    os.startfile(path)
+
+
 def priority():
     """This thread gives way to the rest."""
     C.windll.kernel32.SetThreadPriority(C.windll.kernel32.GetCurrentThread(), -1)

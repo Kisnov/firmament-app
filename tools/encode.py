@@ -155,7 +155,15 @@ for k in range(nchunks):
 
 # --- Join ---
 video = os.path.join(jobdir, "video_joined.mkv")
-r = run([MKVMERGE, "-q", "-o", video, chunks[0]] + [f"+{c}" for c in chunks[1:]], check=False)
+
+
+def join(shifts):
+    """Appends the chunks, each one so many ms later."""
+    return run([MKVMERGE, "-q", "-o", video] + [a for k, (c, ms) in enumerate(zip(chunks, shifts))
+               for a in (*(["--sync", f"0:{ms}"] if ms else []), ("+" if k else "") + c)], check=False)
+
+
+r = join([0] * len(chunks))
 total = count_packets(video) if r.returncode < 2 else -1
 expected = sum(frames.get(os.path.basename(c)) or (nc if c != chunks[-1] else count_packets(c)) for c in chunks)
 log(f"Joined video: {total} frames", LOG)
@@ -167,6 +175,26 @@ if total != expected:
         log(f"ERROR: {', '.join(map(os.path.basename, bad))} had lost frames and were set aside: run this again to encode only those", LOG)
         sys.exit(1)
     log(f"ERROR: join failed or lost frames (chunks hold {expected}): {r.stdout[-500:]}", LOG); sys.exit(1)
+
+# A jump of the source inside a chunk is kept, but one where two chunks meet is lost: each chunk starts at 0 and follows the last frame.
+shown = frame_times(src)
+if len(shown) < total:
+    log("NOTE: the source has frames without a time: jumps between chunks are not looked for", LOG)
+else:
+    firsts = [next((t for t in shown if t >= T(k)), None) if k else s0 for k in range(len(chunks))]
+    starts = [sum(frames.get(os.path.basename(c)) or count_packets(c) for c in chunks[:k]) for k in range(len(chunks))]
+
+    def late():
+        """How many ms after its time in the source each chunk begins."""
+        got = frame_times(video)
+        return [round((got[n] - got[0] - (t - s0)) * 1000) for n, t in zip(starts, firsts)]
+
+    off = late()
+    if max(map(abs, off)) > fdur * 500:
+        log("NOTE: the source jumps where two chunks meet: joined again with the same jump", LOG)
+        r = join([0, *(a - b for a, b in zip(off, off[1:]))])
+        if r.returncode >= 2 or count_packets(video) != total or max(map(abs, late())) > 2:
+            log(f"ERROR: the chunks do not begin when the source says: {r.stdout[-500:]}", LOG); sys.exit(1)
 
 # --- Dolby Vision: the source RPU (profile 8.1) re-injected into the joined x265 stream ---
 # RPUs are per source PACKET; leading packets that decode to no frame (open-GOP start: a UHD film 3) have one too, so
@@ -197,13 +225,20 @@ if dv:
             json.dump({"remove": [f"0-{lead - 1}"]}, open(ed, "w", encoding="utf-8"))
             run([DOVI_TOOL, "editor", "-i", rpu, "-j", ed, "-o", rpu_use])
         hevc, hevc_dv = os.path.join(jobdir, "video_joined.hevc"), os.path.join(jobdir, "video_dv.hevc")
-        run([MKVEXTRACT, video, "tracks", f"0:{hevc}"])
+        # a bare HEVC has no times: at a constant rate, a jump of the source would close and leave the sound behind
+        when = os.path.join(jobdir, "video_times.txt")
+        run([MKVEXTRACT, video, "tracks", f"0:{hevc}", "timestamps_v2", f"0:{when}.tmp"])
+        with open(when + ".tmp") as fh:
+            times = [float(x) for x in fh if x.strip() and x[0] != "#"][:total]   # one more: where the last one ends
+        with open(when, "w") as fh:
+            fh.write("# timestamp format v2\n" + "".join(f"{t:.6f}\n" for t in exact_times(times, fdur * 1000)))
         run([DOVI_TOOL, "inject-rpu", "-i", hevc, "--rpu-in", rpu_use, "-o", hevc_dv])
-        r = run([MKVMERGE, "-q", "-o", vdv + ".tmp.mkv", "--default-duration", f"0:{vi['fps_str']}p", hevc_dv], check=False)
+        r = run([MKVMERGE, "-q", "-o", vdv + ".tmp.mkv", "--timestamps", f"0:{when}", hevc_dv], check=False)
         if r.returncode >= 2 or count_packets(vdv + ".tmp.mkv") != total:
             log(f"ERROR: DV remux failed or frame count changed: {r.stdout[-500:]}", LOG); sys.exit(1)
         os.replace(vdv + ".tmp.mkv", vdv)
-        os.remove(hevc); os.remove(hevc_dv)
+        for f in (hevc, hevc_dv, when, when + ".tmp"):
+            os.remove(f)
         log(f"Dolby Vision: RPU injected -> {os.path.basename(vdv)}", LOG)
     video = vdv
 

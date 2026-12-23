@@ -92,7 +92,7 @@ def create_trim(root, job, body):
 @lru_cache(64)
 def _video(path, mtime):
     data = _inspect(FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                    "stream=start_time,r_frame_rate,avg_frame_rate,color_transfer:chapter=start_time:chapter_tags=title", "-of", "json", path)
+                    "stream=width,height,start_time,r_frame_rate,avg_frame_rate,color_space,color_transfer:chapter=start_time:chapter_tags=title", "-of", "json", path)
     return data["streams"][0], data.get("chapters", [])
 
 

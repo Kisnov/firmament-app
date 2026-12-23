@@ -95,7 +95,7 @@ def writing(path):
 
 
 def move_new(source, target):
-    """Give a finished file its name. FileExistsError if somebody has it: rename() alone would write over it."""
+    """Give a finished file, or folder, its name. FileExistsError if somebody has it: rename() alone would write over it."""
     libc, names = ctypes.CDLL(None, use_errno=True), (os.fsencode(source), os.fsencode(target))
     try:
         if sys.platform == "darwin":
@@ -111,6 +111,13 @@ def move_new(source, target):
     if code not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
         raise OSError(code, os.strerror(code), str(source), None, str(target))
     # Some shares know neither that nor links: there the name is taken first, with an empty file of our own.
+    if os.path.isdir(source):  # a folder has no links, and only takes the place of an empty one
+        os.mkdir(target)
+        try:
+            return os.rename(source, target)
+        except OSError:
+            os.rmdir(target)
+            raise
     try:
         os.link(source, target)
     except FileExistsError:
@@ -153,6 +160,11 @@ def recycle(path):
         return True
     except OSError:
         return False
+
+
+def show(path):
+    """Opens a folder in the file explorer."""
+    subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def priority():

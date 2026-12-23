@@ -4,7 +4,7 @@ usage: python verify.py JOBDIR [--full]
            and at every chunk boundary. Best offset must be 0 everywhere, otherwise A/V sync or a junction is wrong.
   --full : whole-film VMAF (pairs by order; ~45 min for 3 h 1080p) -> vmaf_full.json + summary for the NFO.
   --ssimu2: whole-film SSIMULACRA2 (FFVship, GPU) as a second opinion -> "ssimu2" in verify_result.json."""
-import argparse, json, os, sys
+import argparse, bisect, json, os, sys
 from common import *
 
 ap = argparse.ArgumentParser(); ap.add_argument("jobdir"); ap.add_argument("--full", action="store_true")
@@ -37,7 +37,9 @@ points = [vo["first_pts"] + po * fd * x for x in (0.1, 0.5, 0.9)] + [b - 5 for b
 bad = int(not 0 <= missing <= 8)
 # Seek to the middle of a frame (as crops.py): MKV pts are rounded to 1 ms, so a seek point on a frame boundary can
 # give the source and the encode different first frames = a false BAD window.
-snap = lambda t: vs["first_pts"] + (round((t - vs["first_pts"]) / fd) - 0.5) * fd
+shown = frame_times(out)
+at = lambda t: min(bisect.bisect_left(shown, t - fd / 2), po - 1)   # the frame shown at t
+snap = lambda t: shown[at(t)] - fd / 2
 for t in sorted(snap(p) for p in points):
     res = {}
     for off in (-1, 0, 1):
@@ -71,12 +73,12 @@ if st.get("dolby_vision"):
     chg = chg[(chg > 150) & (chg < len(l1) - 150)]
     picks = chg[np.linspace(0, len(chg) - 1, min(10, len(chg))).round().astype(int)] if len(chg) else []
     checked = 0
-    for t in sorted(vo["first_pts"] + (int(k) - 120) * fd for k in picks):
+    for t in sorted(shown[int(k) - 120] for k in picks):
         r = run([FFMPEG, "-hide_banner", "-v", "error", "-copyts", "-seek_timestamp", "1", "-ss", fmt(t), "-t", "10",
                  "-i", out, "-map", "0:v:0", "-vf",
                  "scale=480:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"])
         fr = re.findall(r"pts_time:([\d.]+)\s+lavfi\.signalstats\.YAVG=([\d.]+)", r.stdout)
-        idx = np.array([round((float(p) - vo["first_pts"]) / fd) for p, _ in fr])
+        idx = np.array([at(float(p)) for p, _ in fr])
         y = np.diff(np.array([float(v) for _, v in fr]))
         corr = {}
         for lag in range(-3, 4):

@@ -19,7 +19,7 @@ def main(folder, frames):
     dx, dy = map(int, job["crop"].split(":")[2:]) if job.get("crop") else (0, 0)
     tags = getattr(common, "source_tags", lambda path: "")(src)  # older tools do not have it
     tags = tags and tags + ","
-    info = video_info(out)
+    info, shown = video_info(out), common.frame_times(out)
     ranking = folder / "crops/crops_moments.txt"
     ranking.parent.mkdir(exist_ok=True)
     rows = {}
@@ -36,7 +36,7 @@ def main(folder, frames):
     failed = 0
     for i, frame in enumerate(frames, 1):
         # The middle of the frame before: a rounded timestamp cannot give two different frames (as crops.py does).
-        t = info["first_pts"] + (frame - .5) * info["fdur"]
+        t = shown[frame] - .5 * info["fdur"]
         seek = ["-copyts", "-seek_timestamp", "1", "-ss", fmt(max(0, t), 4)]
         try:
             a, b = luma(src, seek, job.get("crop")), luma(out, seek)
@@ -45,7 +45,7 @@ def main(folder, frames):
             win = (total[ys[:, None]+H, xs+W] - total[ys[:, None], xs+W] - total[ys[:, None]+H, xs] + total[ys[:, None], xs])/(W*H)
             j, k = np.unravel_index(int(win.argmax()), win.shape)
             x, y = int(xs[k]), int(ys[j])
-            name = f"f{frame}_{frame*info['fdur']/60:05.1f}min_x{x}_y{y}.png"
+            name = f"f{frame}_{(shown[frame] - shown[0])/60:05.1f}min_x{x}_y{y}.png"
             part = f"crop={W}:{H}:{{}}:{{}},format=yuv420p10le"
             run([FFMPEG, "-y", "-v", "error", *seek, "-i", src, *seek, "-i", out, "-filter_complex",
                  f"[0:v]{tags}{part.format(x+dx, y+dy)},split[a][a2];[1:v]{part.format(x, y)},split[b][b2];"

@@ -243,18 +243,18 @@ export function findings(text) {
 const moments = l => words([...l.slice(0, 6).map(j => `${num(j.long, 1)}\u00a0s al ${clock(j.at)}`), ...(l.length > 6 ? [`${num(l.length - 6)} més`] : [])]);
 /** Pieces that the source lacks, as gaps.py wrote them; `many`: said by episode. An analysis from before it says nothing.
     With Dolby Vision the picture is written again at a constant pace (encode.py): the jump closes there, and the sound goes on where it was. */
-export function jumps(text, many, dovi) {
+export function jumps(text, many) {
   if (!/^== Jumps:/m.test(text)) return [];
   const all = [...text.matchAll(/^ {2}(.+) \| jump at ([\d.]+) of ([\d.]+) s \| (no )?picture \| audio (\S+) of (\d+)\s*$/gm)].map(m => ({ ep: m[1], at: +m[2], long: +m[3], seen: !m[4], heard: m[5] === 'none' ? 0 : m[5].split(',').length, of: +m[6] })), lost = [...text.matchAll(/^ {2}(.+) \| jumps not known/gm)].map(m => m[1]);
   const where = l => many && new Set(l.map(j => j.ep)).size > 1 ? [...Map.groupBy(l, j => j.ep)].map(([ep, x]) => `${ranges([ep])}: ${moments(x)}`).join('. ') : `Són ${moments(l)}`;
   /** `todo`: what a person has to do about it. */
-  const tell = (l, v, what, todo, seen = true) => !l.length ? [] : [{ k: 'Trossos que falten', v: v + (many ? ` a ${at([...new Set(l.map(j => j.ep))])}` : ''), when: `${where(l)}.`, ...(dovi && seen ? { kind: 'bad', what: 'Com que la font porta Dolby Vision, l’encode no pot guardar el salt: des d’allà, la imatge aniria avançada respecte del so.', todo: 'Busca una altra edició.' } : { kind: 'warn', what, todo }) }];
+  const tell = (l, v, what, todo) => !l.length ? [] : [{ k: 'Trossos que falten', v: v + (many ? ` a ${at([...new Set(l.map(j => j.ep))])}` : ''), when: `${where(l)}.`, kind: 'warn', what, todo }];
   const whole = all.filter(j => j.seen && (j.heard || !j.of)), still = all.filter(j => j.seen && !j.heard && j.of), mute = all.filter(j => !j.seen), look = 'Mira-ho en un reproductor: si no es nota, pots seguir; si es nota, busca una altra edició.';
   const times = (n, one) => `${one} ${n === 1 ? 'un cop' : `${num(n)} cops`}`;
   return [
     ...tell(whole, whole.length === 1 ? 'Sembla que en falta un' : `Sembla que en falten ${num(whole.length)}`, `${whole.every(j => j.heard === j.of) ? 'La imatge i el so hi salten alhora.' : 'La imatge hi salta, però no totes les pistes de so.'} L’encode farà el mateix que la font, i el VMAF no ho notarà.`, look),
     ...tell(still, times(still.length, 'La imatge s’encalla'), 'Hi falten frames, però el so continua. L’encode farà el mateix que la font.', look),
-    ...tell(mute, times(mute.length, 'El so es talla'), 'La imatge continua. Pot ser un silenci sense dades o un tall.', 'Escolta-ho: si és un silenci, pots seguir.', false),
+    ...tell(mute, times(mute.length, 'El so es talla'), 'La imatge continua. Pot ser un silenci sense dades o un tall.', 'Escolta-ho: si és un silenci, pots seguir.'),
     ...(lost.length ? [{ k: 'Trossos que falten', v: many ? `No s’ha pogut mirar a ${ranges(lost)}` : 'No s’ha pogut mirar', kind: 'warn' }] : []),
     ...(all.length || lost.length ? [] : [{ k: 'Trossos que falten', v: 'Cap salt a la imatge ni al so', kind: 'ok' }])];
 }
@@ -284,7 +284,7 @@ export async function decisions(t, poll, app) {
   const measure = () => profile !== config.profile || (crop.value.trim() || null) !== (config.crop || null) || (config.crf == null && !d.calibrations.some(c => c.dir === '.' && c.results?.length));
   /** What asks for a look goes first. */
   const urgent = f => ({ bad: 2, warn: 2, info: 1 })[f.kind] ?? 0;
-  const files = carried(sources, many), seen = read ? jumps(text, many, sources.some(g => g.dovi)) : [], found = [...read ? [...survey?.facts ?? [], ...findings(text).filter(f => !survey || !['Retall', 'Entrellaçat'].includes(f.k)), ...seen] : [], ...files].sort((a, b) => urgent(b) - urgent(a)), heed = [2, 1].map(n => words([...new Set(found.filter(f => urgent(f) === n).map(f => f.brief ?? lower(f.k)))])), wrong = found.find(f => f.kind === 'bad'), grain = !config.profile && found.find(f => f.k === 'Gra');
+  const files = carried(sources, many), seen = read ? jumps(text, many) : [], found = [...read ? [...survey?.facts ?? [], ...findings(text).filter(f => !survey || !['Retall', 'Entrellaçat'].includes(f.k)), ...seen] : [], ...files].sort((a, b) => urgent(b) - urgent(a)), heed = [2, 1].map(n => words([...new Set(found.filter(f => urgent(f) === n).map(f => f.brief ?? lower(f.k)))])), wrong = found.find(f => f.kind === 'bad'), grain = !config.profile && found.find(f => f.k === 'Gra');
   const all = groups.reduce((n, g) => n + (g.eps?.length ?? 1), 0), whole = f => survey?.facts.includes(f) || seen.includes(f) || files.includes(f);
   if (files.some(f => f.k === 'HDR10+')) for (const f of found) if (f.k === 'HDR') f.v = f.v.replace(/HDR10\b/, 'HDR10 i HDR10+');
   const finding = f => h('div.' + f.kind, h('dt', f.k), h('dd', urgent(f) ? h('span.sr', urgent(f) > 1 ? 'Avís: ' : 'Per saber: ') : null, f.kind === 'fact' ? h('span.under', f.v) : state(f.kind, f.v), many && urgent(f) && !whole(f) ? h('span.small.muted', ` Mirat només a ${at([more.sample])}.`) : null, f.what && f !== wrong ? h('p.small.muted.under', f.when ? h('b', f.when, ' ') : null, f.what, f.todo ? h('b.todo', f.todo) : null) : null));
