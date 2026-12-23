@@ -5,7 +5,7 @@ import subprocess
 import sys
 import traceback
 
-from . import audio, sources, tracks
+from . import audio, fonts, sources, tracks
 from .audiojob import FFMPEG, build, verify
 from .base import Error, read, require, safe, write
 from .system import move_new, recycle
@@ -232,8 +232,9 @@ def create(job, body, tmp, progress):
     progress("Ajuntant-ho tot", .45)
     videos = [t for t in sources._inspect(sources.MKVMERGE, "-J", main)["tracks"] if t["type"] == "video"]
     output = tmp / "result.mkv"
+    letters = fonts.chosen(work)
     order = [*(f"0:{t['id']}" for t in videos), *(spot[t["file"], t["tid"]] for t in kept)]
-    run([sources.MKVMERGE, "-q", "-o", output, *(a for args in inputs for a in args), "--track-order", ",".join(order)],
+    run([sources.MKVMERGE, "-q", "-o", output, *fonts.attach(letters), *(a for args in inputs for a in args), "--track-order", ",".join(order)],
         "No s’han pogut ajuntar les pistes.")
 
     progress("Rellegint el resultat", .6)
@@ -243,6 +244,8 @@ def create(job, body, tmp, progress):
         require(now["language"] == t["language"] and sources.same_name(now["name"], t["name"]) and all(bool(now[k]) == t[k] for k in tracks.MARKS)
                 and (t["file"] != base["id"] or now["codec"] == t["codec"]), f"«{t['name']}» no ha quedat com l’has demanat.")
         require(t["type"] != "subtitles" or now["events"] != 0, f"«{t['name']}» queda buida: no s’ha pogut llegir cap subtítol.")
+    attached = [(a.get("file_name"), a["size"]) for a in sources._inspect(sources.MKVMERGE, "-J", output).get("attachments", [])] if letters else []
+    require(all(any(size == path.stat().st_size and sources.same_name(name, path.name) for name, size in attached) for path in letters), "Els tipus de lletra no han arribat al fitxer nou.")
     for i, t in enumerate(kept, len(videos)):
         file = next((f for f in data["files"] if f["id"] == t["file"]), None)
         plan = file and t["type"] == "subtitles" and work.plan(file)

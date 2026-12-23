@@ -12,6 +12,8 @@ kernel = C.WinDLL("kernel32", use_last_error=True)
 kernel.GetTickCount64.restype = C.c_ulonglong
 kernel.OpenProcess.restype = kernel.CreateJobObjectW.restype = kernel.OpenJobObjectW.restype = C.c_void_p
 HANDLE = C.c_void_p
+FONTS = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),  # where the installed ones are: for everybody, and for this user
+         os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")]
 
 
 def in_job(handle=HANDLE(-1), group=None):
