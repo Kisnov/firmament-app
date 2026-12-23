@@ -13,4 +13,5 @@ test('what is not a mark stays as written', () => {
   assert.deepEqual(plain(tree('[Group] a [b]c [*]d [/i]')), ['[Group]', ' a ', '[b]', 'c ', '[*]', 'd ', '[/i]']);
   assert.deepEqual(plain(tree('[code][b]x[/b][/code] [code]')), [['code', ['[b]x[/b]']], ' ', '[code]']);
   assert.deepEqual(plain(tree('[b][i]x[/b]')), [['b', ['[i]', 'x']]]);
+  assert.deepEqual(plain(tree('[list][*]a [b]b[/b][*]c')), ['[list]', '[*]', 'a ', ['b', ['b']], '[*]', 'c']);  // half written
 });

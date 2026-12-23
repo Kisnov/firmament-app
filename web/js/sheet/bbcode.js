@@ -8,7 +8,7 @@ export function tree(text) {
   const root = { kids: [] }, open = [root], top = () => open.at(-1); let at = 0;
   const say = s => { if (s) top().kids.push(s); };
   /** Leaves the innermost ones without closing them: their mark goes back to being text. */
-  const drop = () => { const n = open.pop(); if (n.tag === '*') return; const k = top().kids; k.splice(k.indexOf(n), 1, n.raw, ...n.kids); };
+  const drop = () => { const n = open.pop(); if (n.tag === '*') return; const k = top().kids; k.splice(k.indexOf(n), 1, n.raw, ...n.kids.flatMap(x => x.tag === '*' ? [x.raw, ...x.kids] : [x])); };
   const enter = (tag, raw, value) => { const n = { tag, raw, value, kids: [] }; top().kids.push(n); open.push(n); };
   for (const m of text.matchAll(MARK)) {
     if (m.index < at) continue;
