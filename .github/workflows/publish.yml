@@ -62,7 +62,7 @@ jobs:
         system: [windows-latest, ubuntu-latest]
     permissions:
       contents: read
-    uses: ./.github/workflows/package.yml
+    uses: ./.github/workflows/package.yml  # zizmor: ignore[self-repository]
     with:
       system: ${{ matrix.system }}
 
@@ -70,7 +70,7 @@ jobs:
     needs: version
     permissions:
       contents: read
-    uses: ./.github/workflows/package.yml
+    uses: ./.github/workflows/package.yml  # zizmor: ignore[self-repository]
     with:
       system: macos-latest
 
@@ -96,8 +96,10 @@ jobs:
           TAG: v${{ needs.version.outputs.number }}
           NOTES: ${{ inputs.notes }}
         run: |
-          # Again after a failure: what is already done stays as it is.
-          if gh release view "$TAG" > /dev/null 2>&1; then exit 0; fi
+          # Again after a failure: a finished release stays as it is. A draft is one that was cut half way: it is made again.
+          draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || true)"
+          if [ "$draft" = false ]; then exit 0; fi
+          if [ "$draft" = true ]; then gh release delete "$TAG" --yes; fi
           ls -l files/Firmament.exe files/Firmament.run
           if ! git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             git tag "$TAG"
