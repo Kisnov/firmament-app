@@ -1,0 +1,13 @@
+# One weekly PR with the small updates together; major versions come one by one.
+# A new version waits 7 days before it is proposed; security updates do not wait.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        update-types: [minor, patch]
