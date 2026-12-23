@@ -163,7 +163,8 @@ class TracksTests(unittest.TestCase):
         self.assertTrue(all(c["ok"] for c in d["checked"]) and d["checked"])
         out = self.out / d["made"]
         found = sources.probe(out)["tracks"]
-        self.assertEqual([t["name"] for t in found[1:]], [t["name"] for t in d["tracks"]])
+        for now, t in zip(found[1:], d["tracks"], strict=True):
+            self.assertTrue(sources.same_name(now["name"], t["name"]), (now["name"], t["name"]))
         self.assertEqual([t["default"] for t in found[1:3]], [True, False])
         text = packets(out, 3)
         for (t, length, *_), want in zip(text, [(4.863, 2), (39.363, 2), (62.263, 2)], strict=True):

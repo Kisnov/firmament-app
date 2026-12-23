@@ -4,6 +4,7 @@ import ntpath
 import re
 import subprocess
 import time
+import unicodedata
 from fnmatch import fnmatch
 from fractions import Fraction
 from functools import lru_cache
@@ -84,6 +85,11 @@ def source_path(root, source_id):
         if ident(path) == source_id:
             return path
     raise Error(404, "No s’ha trobat la font.")
+
+
+def same_name(one, other):
+    """On a Mac, mkvmerge writes «à» as an «a» and its accent."""
+    return unicodedata.normalize("NFC", one or "") == unicodedata.normalize("NFC", other or "")
 
 
 def _inspect(*args):

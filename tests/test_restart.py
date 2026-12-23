@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sys
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -115,7 +116,7 @@ class AppTests(unittest.TestCase):
                 app.start()
             self.assertTrue(all(file.closed for file in app.keepers))
 
-    @unittest.skipIf(os.name == "nt", "names are always text there")
+    @unittest.skipIf(sys.platform in ("win32", "darwin"), "names are always text there")
     def test_a_folder_whose_name_is_not_text(self):
         os.mkdir(os.fsencode(self.root / "jobs") + b"/dolent\xff")
         snap = self.app().snapshot()

@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 
 from .base import Error
-from .sources import BIBLIO, FFPROBE, FLAGS, MKVMERGE, _inspect
+from .sources import BIBLIO, FFPROBE, FLAGS, MKVMERGE, _inspect, same_name
 
 KIND = {"audio": "àudio", "subtitles": "subtítols", "video": "vídeo"}
 MARK = dict(default="pista per defecte", forced="forçats", hi="per a sords", commentary="comentaris", original="versió original")
@@ -99,7 +99,7 @@ def problems(cfg, output):
             marked = options.get(flag) in ("1", "yes", "")
             if flag in options and bool(props.get(name, props.get("flag_" + name))) != marked:
                 out.append(f"{who} {'no porta' if marked else 'porta'} la marca de {MARK[key]}, i vas decidir que {'sí' if marked else 'no'}.")
-        if options.get("--track-name", "") != (props.get("track_name") or "") and "--track-name" in options:
+        if "--track-name" in options and not same_name(options["--track-name"], props.get("track_name")):
             out.append(f"{who} s’hauria de dir «{options['--track-name']}» i es diu «{props.get('track_name') or ''}».")
         if track["type"] == "audio":
             mine = seconds(track)

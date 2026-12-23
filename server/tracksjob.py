@@ -240,7 +240,7 @@ def create(job, body, tmp, progress):
     found = sources.probe(output)["tracks"]
     require([t["type"] for t in found] == ["video"] * len(videos) + [t["type"] for t in kept], "Les pistes del resultat no són les que has triat.")
     for t, now in zip(kept, found[len(videos):]):
-        require(now["language"] == t["language"] and (now["name"] or "") == t["name"] and all(bool(now[k]) == t[k] for k in tracks.MARKS)
+        require(now["language"] == t["language"] and sources.same_name(now["name"], t["name"]) and all(bool(now[k]) == t[k] for k in tracks.MARKS)
                 and (t["file"] != base["id"] or now["codec"] == t["codec"]), f"«{t['name']}» no ha quedat com l’has demanat.")
         require(t["type"] != "subtitles" or now["events"] != 0, f"«{t['name']}» queda buida: no s’ha pogut llegir cap subtítol.")
     for i, t in enumerate(kept, len(videos)):

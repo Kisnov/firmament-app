@@ -543,6 +543,12 @@ class CheckTests(unittest.TestCase):
         self.assertIn("La imatge fa", self.found(("video", dict(pixel_dimensions="1920x1080")), spa, jpn)[0])
         self.assertIn("s’acaba 1800 s abans", self.found(video, spa, ("audio", dict(jpn[1], tag_duration="01:00:00")))[0])
 
+    def test_a_name_with_its_accents_apart(self):
+        cfg = dict(source=__file__, mkvmerge_source_args=["--no-video", "--audio-tracks", "2", "--no-subtitles", "--track-name", "2:Catal\u00e0"])
+        video = ("video", dict(pixel_dimensions="1920x1080"))
+        self.assertEqual(self.found(video, ("audio", dict(track_name="Catala\u0300")), cfg=cfg), [])  # as mkvmerge does on a Mac
+        self.assertIn("«Catal»", self.found(video, ("audio", dict(track_name="Catal")), cfg=cfg)[0])
+
     def test_tracks_from_other_files(self):
         cfg = dict(source=__file__, mkvmerge_source_args=["--no-video", "--no-audio"],
                    mkvmerge_extra=["--language", "0:fra", "{jobdir}/audio/a.mka", "--language", "0:cat", "--forced-display-flag", "0:1", "{jobdir}/srt/c.srt",
