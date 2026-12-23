@@ -134,6 +134,16 @@ def mark(path):
     return dict(encoder=found[1].decode(), crf=float(crf[1]) if crf else None)
 
 
+def hdr10plus(path, length):
+    """Whether the picture carries HDR10+, looked for at three moments of it. None if it cannot be read."""
+    try:
+        data = _inspect(FFPROBE, "-v", "error", "-select_streams", "v:0", "-read_intervals", ",".join(f"{(length or 0) * x:.0f}%+#8" for x in (0, .35, .7)),
+                        "-show_entries", "frame=pts_time:frame_side_data=side_data_type", "-of", "json", str(path))
+        return any("2094-40" in d.get("side_data_type", "") for f in data["frames"] for d in f.get("side_data_list", []))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return None
+
+
 def probe(path):
     try:
         mkv = _inspect(MKVMERGE, "-J", str(path))
@@ -164,7 +174,7 @@ def probe(path):
                     fps=_number(video.get("avg_frame_rate")) or _number(video.get("r_frame_rate")),
                     duration=length, attached=sum(a.get("size", 0) for a in mkv.get("attachments", [])),
                     hdr=dv or (transfer in ("smpte2084", "arib-std-b67") if transfer else None),
-                    dovi=dv, made=mark(path), chapters=len(info["chapters"]) if "chapters" in info else None)
+                    dovi=dv, plus=hdr10plus(path, length) if transfer == "smpte2084" else False, made=mark(path), chapters=len(info["chapters"]) if "chapters" in info else None)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, StopIteration):
         raise Error(422, "No s’han pogut llegir les pistes de la font.") from None
 

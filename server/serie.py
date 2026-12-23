@@ -10,7 +10,7 @@ from .base import Error, ident, read, require, safe, write
 from .sources import CROP, PROFILES, _filename, by_hand, mux, probe, retire, source_path, uhd_hdr
 
 EPISODE = re.compile(r"(S\d+)E\d+", re.I)
-MARKS = (("forced", r"for[cçz]|forced"), ("hi", r"\bSDH\b"), ("commentary", r"comment|comenta"))
+MARKS = (("forced", r"for[cçz]|forced"), ("hi", r"\bSDH\b|\bsord[oae]?s\b|\bdeaf\b"), ("commentary", r"comment|comenta"))
 
 
 def ep_id(path):
@@ -98,7 +98,7 @@ def picture(metas):
     first, hdr = metas[0], {m["hdr"] for m in metas}
     return dict(width=max(m["width"] or 0 for m in metas) or None, height=max(m["height"] or 0 for m in metas) or None,
                 least=[min(m[key] or 0 for m in metas) for key in ("width", "height")], fps=first["fps"], duration=first["duration"],
-                hdr=True if True in hdr else None if None in hdr else False, dovi=any(m["dovi"] for m in metas))
+                hdr=True if True in hdr else None if None in hdr else False, dovi=any(m["dovi"] for m in metas), plus=any(m.get("plus") for m in metas))
 
 
 def made(episodes):
@@ -125,9 +125,10 @@ def groups(paths):
             weights = [t.get("bytes") for t in same]
             tracks.append(dict(same[0], key=key, bytes=None if None in weights else sum(weights), rough=any(t.get("rough") for t in same),
                                names=sorted({t.get("name") or "" for t in same}),
-                               lines=[min(lines), max(lines)] if lines else None))
+                               lines=[min(filter(None, lines), default=0), max(lines)] if lines else None,
+                               empty=[ep for (ep, _), t in zip(episodes, same) if t.get("events") == 0]))
         metas = [meta for _, meta in episodes]
-        result.append(dict(eps=[ep for ep, _ in episodes], layout=list(layout), durations=[meta["duration"] for meta in metas], tracks=tracks,
+        result.append(dict(eps=[ep for ep, _ in episodes], bare=[ep for ep, meta in episodes if meta.get("chapters") == 0], layout=list(layout), durations=[meta["duration"] for meta in metas], tracks=tracks,
                            made=made(episodes), **picture(metas)))
     return result, unread
 

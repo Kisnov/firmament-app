@@ -65,6 +65,11 @@ def launch(argv, cwd, log):
     return child
 
 
+def gentle(argv, **options):
+    """subprocess.run, giving way to whoever uses the PC."""
+    return subprocess.run(["nice", "-n", "5", *argv], **options)
+
+
 def lock(file):
     """Hold this open file until it is closed; OSError if another one holds it."""
     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)

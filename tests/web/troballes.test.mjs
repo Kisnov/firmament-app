@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+globalThis.window ??= globalThis; globalThis.Node ??= class {}; globalThis.document ??= { getElementById: () => null, createElement: () => ({}), addEventListener() {} }; globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
+const { propose, jumps, carried, amount, silent } = await import('../../web/js/sheet/nou.js');
+
+test('a track for the deaf is known by its name in other languages', () => {
+  const t = name => propose([{ tid: 1, type: 'subtitles', codec: 'SubRip/SRT', language: 'eng', name }])[0].hi;
+  assert.ok(t('Inglés [Para sordos]')); assert.ok(t('English SDH')); assert.ok(!t('Inglés [Completos]'));
+});
+
+test('an analysis from before says nothing of jumps', () => assert.deepEqual(jumps('== Grain PSNR', false), []));
+test('jumps of a film, by what is lost', () => {
+  const none = jumps('== Jumps: reading the whole file\r\n  source | no jumps\r\n'); assert.equal(none[0].kind, 'ok');
+  const f = jumps('== Jumps: reading\n  source | jump at 140.474 of 0.876 s | picture | audio 1,2 of 2\n  source | jump at 200.000 of 0.500 s | picture | audio none of 2\n  source | jump at 9.000 of 2.000 s | no picture | audio 2 of 2\n');
+  assert.deepEqual(f.map(x => x.kind), ['warn', 'warn', 'warn']); assert.match(f[0].when, /^Són 0,9\u00a0s al 2:20\.$/); assert.match(f[1].v, /encalla/); assert.match(f[2].v, /so es talla/);
+});
+test('a jump that only some sound tracks have is not said to be in all of them', () => {
+  const f = n => jumps(`== Jumps: x\n  source | jump at 20 of 0.9 s | picture | audio ${n} of 3\n`, false)[0].what;
+  assert.match(f('1,2,3'), /alhora/); assert.match(f('2'), /no totes/);
+});
+test('with Dolby Vision a jump of the picture would leave the sound behind', () => {
+  const f = jumps('== Jumps: x\n  source | jump at 20 of 0.9 s | picture | audio 1 of 1\n  source | jump at 40 of 0.9 s | no picture | audio 1 of 1\n', false, true);
+  assert.deepEqual(f.map(x => x.kind), ['bad', 'warn']); assert.match(f[0].what, /avançada/);
+});
+test('jumps of a series say the episode', () => {
+  const f = jumps('== Jumps: x\n  S01E04 | jump at 140.4 of 0.9 s | picture | audio 1 of 1\n  S01E05 | no jumps\n  S01E16 | jump at 237 of 0.5 s | picture | audio 1 of 1\n  S01E16 | jump at 407 of 0.6 s | picture | audio 1 of 1\n  S01E17 | jumps not known: x\n', true);
+  assert.match(f[0].when, /^E04: .* al 2:20\. E16: .* al 3:57 i .* al 6:47\.$/); assert.match(f[1].v, /E17/);
+});
+test('what the files say by themselves', () => {
+  assert.deepEqual(carried([{ plus: false, chapters: 0 }], false), []); assert.match(carried([{ plus: true, dovi: true }], false)[0].what, /Dolby Vision/);
+  assert.match(carried([{ eps: ['S01E01', 'S01E02'], bare: ['S01E02'] }], true)[0].v, /E02/); assert.match(carried([{ eps: ['S01E01'], bare: ['S01E01'] }], true)[0].v, /Cap/);
+});
+test('an episode where every track is empty is said once', () => {
+  const t = (empty, forced) => ({ type: 'subtitles', lines: [3, 9], empty, forced }), tracks = [t(['S01E01', 'S01E02']), t(['S01E01']), t([], true)];
+  assert.deepEqual(silent(tracks), ['S01E01']); assert.match(carried([{ eps: ['S01E01', 'S01E02'], tracks }], true)[0].v, /^L’E01 no en té cap/); assert.deepEqual(silent([]), []);
+});
+test('how much a subtitle holds', () => {
+  const t = { type: 'subtitles', codec: 'SubRip/SRT', events: 1789 }; assert.equal(amount(t), '1.789 subtítols'); assert.equal(amount({ ...t, events: 1 }), '1 subtítol');
+  assert.equal(amount({ ...t, codec: 'HDMV PGS', events: 4 }), '≈ 2 subtítols, en imatges'); assert.equal(amount({ ...t, lines: [214, 254] }), '214 a 254 per episodi'); assert.equal(amount({ ...t, events: null }), null); assert.equal(amount({ ...t, events: 0 }), 'Buida'); assert.equal(amount({ ...t, lines: [13, 13], empty: ['S01E03'] }), '13 subtítols per episodi');
+});

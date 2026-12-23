@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 
-from . import check
+from . import check, release
 from .base import Error, ident, read, restore, safe, write
 from .runs import require
 from .sources import PROFILES
@@ -431,8 +431,8 @@ class Nas:
             for _, output, place in parcel:
                 dest = safe(share, share / OUT / place)
                 files.append((output, output.stat().st_size, dest, safe(share, temporary(dest, self.data["me"])), dest.exists()))
-            text = self.root / "jobs" / name / "descripcion_es.txt"  # the release description goes beside the film, and before it
-            note = files[0][2].with_suffix(".descripcion.txt") if len(parcel) == 1 and text.is_file() else None
+            told, _, text = release.written(self.root / "jobs" / name)  # the release description goes beside the film, and before it
+            note = files[0][2].with_suffix(".descripcion.txt") if len(parcel) == 1 and told == "final" else None
             require(not (note and note.exists()) or note.read_bytes() == text.read_bytes(),
                     f"Al NAS ja hi ha una altra descripció, {note and note.name}. Mou-la o canvia-li el nom des del NAS.")
             total, done, ready = sum(size for _, size, *_ in files), 0, []

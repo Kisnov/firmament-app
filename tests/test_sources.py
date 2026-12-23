@@ -91,10 +91,12 @@ class SourcesTest(unittest.TestCase):
                           "avg_frame_rate": "0/0", "r_frame_rate": "24000/1001"},
                          {"index": 1, "codec_type": "subtitle", "tags": {"NUMBER_OF_FRAMES": "750"}}],
              "chapters": []},
+            {"frames": [{"side_data_list": [{"side_data_type": "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]}]},
         ]
         result = sources.probe(self.movie)
         self.assertEqual(result["fps"], 24000 / 1001)
         self.assertTrue(result["hdr"])
+        self.assertTrue(result["plus"])
         self.assertEqual(result["tracks"][1]["events"], 750)
         self.assertEqual(result["tracks"][1]["language"], "es-419")
         self.assertTrue(result["tracks"][1]["hi"])

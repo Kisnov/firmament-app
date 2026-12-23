@@ -90,7 +90,7 @@ class SerieTests(unittest.TestCase):
                                                              track(3, "subtitles", "ca", "Forçats", events=400))
         _, audio, _, subs = serie.folder(self.root, self.new["sourceId"])["seasons"][0]["groups"][0]["tracks"]
         self.assertEqual(audio["names"], ["", "Comtal"])
-        self.assertEqual(subs["lines"], [12, 400])
+        self.assertEqual((subs["lines"], subs["empty"]), ([12, 400], []))
 
     def test_create_and_what_series_py_will_do(self):
         serie.create(self.root, self.new)

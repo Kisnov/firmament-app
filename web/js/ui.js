@@ -43,7 +43,7 @@ export const preparing = t => t.kind === 'series' && !t.gone && !t.episodes.leng
 /** Quality colour on the sheet: same scale as the stars. */
 export const heat = v => v == null ? 'var(--rule2)' : v < 85 ? '#ff5548' : v < 90 ? '#ffa04a' : v < 95 ? '#f0dcc0' : '#9dbcff';
 
-const ICON = { ok: 'M2 8.5l4 4 8-9', warn: 'M8 2l6.5 12h-13zM8 6.5v3.5M8 12v.2', bad: 'M3 3l10 10M13 3L3 13', idle: 'M8 2a6 6 0 100 12A6 6 0 008 2', turn: 'M8 2a6 6 0 100 12A6 6 0 008 2M8 7a1 1 0 100 2 1 1 0 000-2', run: 'M4 2.5v11l9-5.5z' };
+const ICON = { ok: 'M2 8.5l4 4 8-9', warn: 'M8 2l6.5 12h-13zM8 6.5v3.5M8 12v.2', bad: 'M3 3l10 10M13 3L3 13', info: 'M8 2a6 6 0 100 12A6 6 0 008 2M8 7.5v3.5M8 5v.2', idle: 'M8 2a6 6 0 100 12A6 6 0 008 2', turn: 'M8 2a6 6 0 100 12A6 6 0 008 2M8 7a1 1 0 100 2 1 1 0 000-2', run: 'M4 2.5v11l9-5.5z' };
 export const state = (kind, text) => h('span.state.' + (kind === 'run' ? 'idle' : kind), h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: ICON[kind], fill: kind === 'run' ? 'currentColor' : 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })), h('span', text));
 export const VERDICT = { publish: ['ok', 'Publicable'], review: ['warn', 'Revisar'], reject: ['bad', 'No publicar'], pending: ['idle', 'Encara no es pot dir'] };
 
