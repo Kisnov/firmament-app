@@ -1,23 +1,45 @@
 name: Package
-# Builds the one file of macOS or Linux and tries it from nothing. By hand only: a Mac costs ten times the minutes of Linux.
+# Builds the one file of a system and tries it from nothing: by hand, or from "Publish a version".
 on:
   workflow_dispatch:
     inputs:
       system:
         description: Where to build and try it
         type: choice
-        options: [macos-latest, ubuntu-latest]
+        options: [macos-latest, ubuntu-latest, windows-latest]
+  workflow_call:
+    inputs:
+      system:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
   package:
     runs-on: ${{ inputs.system }}
-    timeout-minutes: 40
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.14"
+      - name: NumPy, and what a person installs by hand on Windows
+        if: runner.os == 'Windows'
+        run: |
+          echo "numpy==2.5.5 --hash=sha256:20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710" > "$RUNNER_TEMP/numpy.txt"
+          python -m pip install -q --only-binary :all: --require-hashes -r "$RUNNER_TEMP/numpy.txt"
+          choco install ffmpeg mkvtoolnix -y --no-progress
+          echo "PY=python" >> "$GITHUB_ENV"
       - name: A Python that can be moved, with NumPy
+        if: runner.os != 'Windows'
         run: |
           python=https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215
           case "$RUNNER_OS-$RUNNER_ARCH" in
@@ -33,18 +55,21 @@ jobs:
           echo "numpy==2.5.5 --hash=sha256:$wheel" > numpy.txt
           python/bin/python3 -m pip install -q --no-deps --only-binary :all: --platform "$tag" --require-hashes -r numpy.txt \
             --target "$(python/bin/python3 -c 'import site; print(site.getsitepackages()[0])')"
+          echo "PY=$RUNNER_TEMP/python/bin/python3" >> "$GITHUB_ENV"
       - name: Build
         run: |
-          "$RUNNER_TEMP/python/bin/python3" -B packaging/unix.py dist
-          if [ -f dist/Firmament.zip ]; then unzip -q dist/Firmament.zip -d "$RUNNER_TEMP/file"; else mkdir "$RUNNER_TEMP/file"; cp dist/Firmament.run "$RUNNER_TEMP/file"; fi
+          if [ "$RUNNER_OS" = Windows ]; then script=windows; else script=unix; fi
+          "$PY" -B "packaging/$script.py" dist
+          mkdir "$RUNNER_TEMP/file"
+          if [ -f dist/Firmament.zip ]; then unzip -q dist/Firmament.zip -d "$RUNNER_TEMP/file"; else cp dist/* "$RUNNER_TEMP/file"; fi
           ls -l dist "$RUNNER_TEMP/file"
       - name: What a person installs by hand on Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends mkvtoolnix
       - name: Try it from nothing
-        run: '"$RUNNER_TEMP/python/bin/python3" -B packaging/smoke.py "$RUNNER_TEMP"/file/* "$RUNNER_TEMP/prova"'
+        run: '"$PY" -B packaging/smoke.py "$RUNNER_TEMP"/file/* "$RUNNER_TEMP/prova"'
       - name: Tests
-        run: FIRMAMENT_DATA="$RUNNER_TEMP/prova/dades à" "$RUNNER_TEMP/python/bin/python3" -B -m unittest discover -s tests
+        run: FIRMAMENT_DATA="$RUNNER_TEMP/prova/dades à" "$PY" -B -m unittest discover -s tests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:

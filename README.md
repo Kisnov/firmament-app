@@ -6,6 +6,8 @@ and its colour is the VMAF that frame got. Nothing in the sky is decorative.
 It works on a folder with `entrada/`, `jobs/` and `sortida/`, and runs the Python tools in `tools/`. A workspace that has its own `tools/`
 runs those instead. The interface is in Catalan.
 
+The file of each system is in the [published versions](https://github.com/Kisnov/firmament-app/releases).
+
 ## Install it (Windows)
 
 `Firmament.exe` is one file with everything of its own inside. Double click: the first time it asks for a working folder and offers to
