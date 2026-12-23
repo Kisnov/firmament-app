@@ -2,11 +2,11 @@
 import { h, num, clock, big } from '../ui.js';
 import { Wave, Player, pieces, RATE } from './wave.js';
 
-const REF = [88, 146, 255], DUB = [255, 158, 56], BOTH = '#a7b4dd', still = matchMedia('(prefers-reduced-motion: reduce)');
+const REF = [88, 146, 255], DUB = [255, 158, 56], BOTH = '#c3cfe8', still = matchMedia('(prefers-reduced-motion: reduce)');
 let Z = 1, RULER = 26, LANE = 26, LOW = 46;                        // drawn sizes: see fitScreen()
 const font = px => `${px * Z}px "Segoe UI Variable Text", "Segoe UI", sans-serif`, small = () => innerWidth <= 900, rgba = (c, a) => `rgba(${c},${a})`, clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const STEPS = [.001, .002, .005, .01, .02, .05, .1, .2, .5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600];
-export const ms = (s, d = 1) => `${s < 0 ? '−' : s > 0 ? '+' : ''}${Math.abs(s) >= 10 ? num(Math.abs(s), 3) + ' s' : num(Math.abs(s) * 1000, d) + ' ms'}`;
+export const ms = (s, d = 1) => `${s < 0 ? '−' : s > 0 ? '+' : ''}${num(Math.abs(s) * 1000, d)} ms`;
 const stamp = (t, step) => clock(t + 1e-6) + (step < 1 ? ',' + String(Math.floor((t + 1e-6) % 1 * 1000)).padStart(3, '0').slice(0, step < .01 ? 3 : step < .1 ? 2 : 1) : '');
 
 export class Bench {
@@ -36,8 +36,8 @@ export class Bench {
       h('div.deck', this.playB, this.clock,
         h('div.seg.push.zoomer', { role: 'group', 'aria-label': 'Ampliació' }, h('button', { 'aria-label': 'Allunya', title: 'Allunya (−)', onclick: () => this.zoom(2) }, '−'), h('button', { 'aria-label': 'Apropa', title: 'Apropa (+)', onclick: () => this.zoom(.5) }, '+'), h('button', { title: 'Tota la durada (0)', onclick: () => this.see(this.o, this.end) }, 'Tot')),
         h('span.muted.lab', 'Sents'), seg('Què se sent', [['both', 'Junts'], ['ears', 'Un a cada orella', 'El teu fitxer a l’esquerra, el so nou a la dreta. Un decalatge se sent com un eco.'], ['ref', 'El teu'], ['dub', 'El nou']], 'both', m => this.player.setMode(m)),
-        h('span.muted.lab', 'Veus'), seg('Com es veuen', [['over', 'Superposades'], ['apart', 'Separades']], 'over', m => { this.want = m === 'apart' ? 1 : 0; this.touch(); })));
-    this.want = this.sep = 0; this.ro = new ResizeObserver(() => this.touch(true)); this.ro.observe(this.big); this.bind();
+        h('span.muted.lab', 'Veus'), seg('Com es veuen', [['over', 'Superposades'], ['apart', 'Separades']], d.mount ? 'apart' : 'over', m => { this.want = m === 'apart' ? 1 : 0; this.touch(); })));
+    this.want = this.sep = d.mount ? 1 : 0; this.ro = new ResizeObserver(() => this.touch(true)); this.ro.observe(this.big); this.bind();
   }
   face() { this.playB.replaceChildren(h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: this.player?.on ? 'M4 2.5h3v11H4zM9 2.5h3v11H9z' : 'M4 2v12l9.5-6z', fill: 'currentColor' })), this.player?.on ? 'Atura' : 'Escolta'); }
 
@@ -157,7 +157,7 @@ export class Bench {
     const each = [[ref, REF, mR], [dub, DUB, mD]];
     if (line) { g.save(); g.globalCompositeOperation = 'lighter'; g.lineWidth = 1.6; g.lineJoin = 'round'; for (const [p, c] of each) { g.strokeStyle = rgba(c, .95); g.stroke(p); } return g.restore(); }
     for (const [p, c] of each) { g.fillStyle = rgba(c, 1); g.fill(p); }
-    const q = g.createLinearGradient(0, mR - amp, 0, mR + amp); [[0, '#e2e9ff'], [.28, '#a3b0da'], [.5, '#6b79ab'], [.72, '#a3b0da'], [1, '#e2e9ff']].forEach(s => q.addColorStop(...s));
+    const q = g.createLinearGradient(0, mR - amp, 0, mR + amp); [[0, '#f4f7ff'], [.3, '#c9d3ea'], [.5, '#8a96b4'], [.7, '#c9d3ea'], [1, '#f4f7ff']].forEach(s => q.addColorStop(...s));
     g.lineWidth = 1; g.strokeStyle = '#e6eeff70'; g.save(); g.clip(ref); g.fillStyle = q; g.fill(dub); g.stroke(dub); g.restore(); g.save(); g.clip(dub); g.stroke(ref); g.restore();
   }
   draw(g) {
@@ -187,7 +187,7 @@ export class Bench {
       const doubt = this.notes?.find(q => Math.abs(q.t - p.a1) < Math.max(.5, q.uncertainty)); if (doubt?.uncertainty > .05) { const u = doubt.uncertainty * k / per; if (u > 3) { g.fillStyle = '#d9c68a2e'; g.fillRect(x - u, TOP, u * 2, 5); } }
       g.strokeStyle = '#d9c68a'; g.setLineDash([4, 4]); for (const v of y - x > 2 ? [x, y] : [x]) { g.beginPath(); g.moveTo(v, RULER + 20 * Z); g.lineTo(v, H - LOW); g.stroke(); } g.setLineDash([]);
       const t = tags.at(-1); t && x - t.x1 < 58 * Z ? (t.x1 = x, t.to = p.i + 1) : tags.push({ x0: x, x1: x, from: p.i + 1, to: p.i + 1, gap: n.T0 - p.T1, doubt: doubt?.uncertainty }); }
-    for (const t of tags) { const text = t.from === t.to ? `Tall ${t.from}${t.gap > 1e-3 && per < .1 ? `, ${num(t.gap, 2)} s de silenci` : ''}${t.doubt > .05 && per < .1 ? `, dubte de ±${num(t.doubt, 1)} s` : ''}` : `Talls ${t.from}${t.to - t.from > 1 ? '–' : ' i '}${t.to}`, w = g.measureText(text).width + 18, x = clamp((t.x0 + t.x1) / 2, w / 2 + 1, W - w / 2 - 1); g.fillStyle = '#0a1126'; g.strokeStyle = '#d9c68a'; g.beginPath(); g.roundRect(x - w / 2, RULER + 1.5, w, 20 * Z, 10 * Z); g.fill(); g.stroke(); g.fillStyle = '#e8d9a6'; g.textAlign = 'center'; g.fillText(text, x, RULER + 12 * Z); }
+    for (const t of tags) { const text = t.from === t.to ? `Tall ${t.from}${t.gap > 1e-3 && per < .1 ? `, al so nou li falten ${num(t.gap, 2)} s` : ''}${t.doubt > .05 && per < .1 ? `, dubte de ±${num(t.doubt, 1)} s` : ''}` : `Talls ${t.from}${t.to - t.from > 1 ? '–' : ' i '}${t.to}`, w = g.measureText(text).width + 18, x = clamp((t.x0 + t.x1) / 2, w / 2 + 1, W - w / 2 - 1); g.fillStyle = '#0a1126'; g.strokeStyle = '#d9c68a'; g.beginPath(); g.roundRect(x - w / 2, RULER + 1.5, w, 20 * Z, 10 * Z); g.fill(); g.stroke(); g.fillStyle = '#e8d9a6'; g.textAlign = 'center'; g.fillText(text, x, RULER + 12 * Z); }
     // how loud: two marks, 6 dB apart, that follow the zoom. On a plate, over the waves and the cuts
     const top6 = Math.floor(-20 * Math.log10(this.gain) / 6) * 6; g.font = font(12); g.textAlign = 'left'; let last = -99; for (const v of [top6, top6 - 6]) { const y = mR - amp * this.gain * 10 ** (v / 20); if (y < TOP + 8 || mR - y < 14 || y - last < 20 * Z) continue; last = y; g.strokeStyle = '#a3afd0'; g.lineWidth = 1; g.beginPath(); g.moveTo(0, Math.round(y) + .5); g.lineTo(7, Math.round(y) + .5); g.stroke(); const t = `${v ? '−' + -v : 0} dB`; g.fillStyle = '#0a1126'; g.beginPath(); g.roundRect(8, y - 9 * Z, g.measureText(t).width + 10, 18 * Z, 3); g.fill(); g.fillStyle = '#c3cdea'; g.fillText(t, 13, y); } g.font = font(13);
     // the loudest of what is on screen fills the height, with one scale for both. Eased, so panning over a shout does not jump
@@ -207,12 +207,13 @@ export class Bench {
     const t0 = w1 + 8, t1 = H - 7, y0 = (t0 + t1) / 2, hh = (t1 - t0) / 2, slack = this.slack, Y = d => y0 - clamp(d / 40, -1, 1) * hh, band = Math.max(1, y0 - Y(slack * 1000)), pts = this.points, out = pts.filter(w => Math.abs(w.d) > slack);
     g.fillStyle = '#0a1126'; g.fillRect(0, w1 + 2, W, H - w1 - 2); g.fillStyle = '#22336b'; g.fillRect(0, y0 - band, W, band * 2);
     for (const v of [40, 0, -40]) { g.strokeStyle = v ? '#202c52' : '#4a5c96'; g.lineWidth = 1; g.beginPath(); g.moveTo(0, Math.round(Y(v)) + .5); g.lineTo(W, Math.round(Y(v)) + .5); g.stroke(); }
+    for (const w of this.windows.filter(w => !w.good)) { g.strokeStyle = '#8494c4'; g.lineWidth = 1.2; g.beginPath(); g.arc(clamp(X(k * w.t + (l.findLast(q => w.t >= q.a0) ?? l[0]).off), 20 * Z, W - 5), y0, 3, 0, 7); g.stroke(); }     // too little sound to tell
     for (const w of pts) {
       const x = X(w.T), y = Y(w.d * 1000), bad = Math.abs(w.d) > slack; g.fillStyle = bad ? '#ff7d61' : '#dfe8ff'; g.beginPath();
       if (Math.abs(w.d) > .04) { const s = Math.sign(w.d); g.moveTo(x, y - s * 3); g.lineTo(x - 5, y + s * 5); g.lineTo(x + 5, y + s * 5); } else g.arc(x, y, bad ? 4 : 2.2, 0, 7); g.fill();      // off the lane: an arrow
     }
     g.font = font(12); g.textBaseline = 'middle'; g.textAlign = 'left'; const taken = [];
-    for (const [v, t] of small() ? [[40, '+40'], [-40, '−40']] : [[40, '+40 ms'], [0, '0'], [-40, '−40']]) { const w = g.measureText(t).width; g.fillStyle = '#0a1126'; g.fillRect(0, Y(v) - 7 * Z, w + 9, 14 * Z); g.fillStyle = '#a3afd0'; g.fillText(t, 4, Y(v)); }
+    for (const [v, t] of small() ? [[40, '+40'], [-40, '−40']] : [[40, '+40 ms'], [0, '0'], [-40, '−40 ms']]) { const w = g.measureText(t).width; g.fillStyle = '#0a1126'; g.fillRect(0, Y(v) - 7 * Z, w + 9, 14 * Z); g.fillStyle = '#a3afd0'; g.fillText(t, 4, Y(v)); }
     for (const w of out.sort((p, q) => Math.abs(q.d) - Math.abs(p.d)).slice(0, 6)) {
       const t = `${clock(w.T)}, ${ms(w.d, 0)}`, tw = g.measureText(t).width, x = X(w.T), left = x + 12 + tw > W, x0 = left ? x - 9 - tw : x + 9, y = clamp(Y(w.d * 1000) - Math.sign(w.d) * 13 * Z, t0 + 3, t1 - 3); if (taken.some(q => Math.abs(q[1] - y) < 14 && x0 < q[0] + q[2] + 8 && q[0] < x0 + tw + 8)) continue;
       taken.push([x0, y, tw]); g.fillStyle = '#0a1126e8'; g.fillRect(x0 - 3, y - 8 * Z, tw + 6, 16 * Z); g.fillStyle = '#ffb3a1'; g.fillText(t, x0, y);

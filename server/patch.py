@@ -16,6 +16,9 @@ import re
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parents[1]))  # it runs as a script
+from server.system import move_new  # noqa: E402
+
 CRA, BLA = 21, 18  # NAL types; BLA_N_LP: no leading pictures follow
 
 
@@ -226,7 +229,8 @@ def build(c, folder, job, what, planned, rest=None):
     log(f"Patch: {fresh} of {total} frames are encoded again, {total - fresh} are copied, {len(pieces)} pieces")
 
     hdr = c.hdr_info(src)
-    dv = bool(json.loads(Path(what["job"], "encode_state.json").read_text(encoding="utf-8")).get("dolby_vision"))
+    was = json.loads(Path(what["job"], "encode_state.json").read_text(encoding="utf-8"))
+    dv, tags = bool(was.get("dolby_vision")), was.get("source_tags") or ""  # the new pieces take the colours as the old ones did
     enc = c.encoder_of(job)
     width = int(job["crop"].split(":")[0]) if job.get("crop") else info["width"]
     edge = lambda k: info["first_pts"] + (k - .5) * info["fdur"]
@@ -243,7 +247,7 @@ def build(c, folder, job, what, planned, rest=None):
             exe, args = c.encoder_args(enc, c.profile_params(job), p["crf"], job.get("preset", c.DEFAULT_PRESET[enc]), hdr, width,
                                        job.get("film_grain", 0))
             first, last, count = p["first"], p["last"], p["last"] - p["first"]
-            vf = (f"trim=start={edge(first) if first else 0:.4f}:end={edge(last):.4f},setpts=PTS-STARTPTS"
+            vf = ((tags and tags + ",") + f"trim=start={edge(first) if first else 0:.4f}:end={edge(last):.4f},setpts=PTS-STARTPTS"
                   + (f",crop={job['crop']}" if job.get("crop") else "") + job.get("extra_vf", ""))
             seek = ["-ss", f"{max(0.0, edge(first) - 10):.3f}"] if first else []
             code = subprocess.run([exe, "-hide_banner", "-loglevel", "error", "-stats", "-progress", str(work / "progress.txt"),
@@ -332,11 +336,14 @@ def build(c, folder, job, what, planned, rest=None):
         if text:
             stop(f"the joint at {times[k]:.1f} s does not decode well: {text[-300:]}")
     out.parent.mkdir(exist_ok=True)
-    os.rename(final, out)  # refuses to write over a file
+    try:
+        move_new(final, out)
+    except FileExistsError:
+        stop("the output exists already")
     # verify.py looks at 10 s around each joint, from 5 s before it
     joints = [max(info["first_pts"] + 5.1, edge(k)) for k in starts[1:]]
     (folder / "encode_state.json").write_text(json.dumps(dict(
-        total_frames=total, new_frames=fresh, dolby_vision=dv, boundaries_s=joints, pieces=pieces), indent=1), encoding="utf-8")
+        total_frames=total, new_frames=fresh, dolby_vision=dv, source_tags=tags, boundaries_s=joints, pieces=pieces), indent=1), encoding="utf-8")
     log(f"DONE: {out}")
 
 

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import threading
 import time
 import unittest
@@ -54,6 +55,28 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(Error):
             self.start()
         self.launch.assert_not_called()
+
+    def test_a_file_in_the_way_is_named_and_left(self):
+        self.approve()
+        output = self.root / "sortida" / "out.mkv"
+        output.parent.mkdir()
+        output.write_text("half")
+        with self.assertRaises(Error) as err:
+            self.start()
+        self.assertIn("out.mkv", err.exception.message)
+        self.assertEqual(output.read_text(), "half")
+        self.launch.assert_not_called()
+
+    def test_dolby_vision_needs_its_program_before_the_hours(self):
+        self.approve()
+        self.settings.update(dovi=True)
+        with patch("server.runs.programs.find", return_value=None):
+            with self.assertRaises(Error) as err:
+                self.start()
+            self.assertIn("dovi_tool", err.exception.message)
+            write(self.root / "tools" / "common.py", b"")  # tools of its own know where they have it
+            self.start()
+        self.launch.assert_called_once()
 
     def test_decisions_do_not_wait_for_another_title(self):
         other = self.root / "jobs" / "Un altre"
@@ -199,7 +222,7 @@ class LaunchTests(unittest.TestCase):
         with patch("server.chain.subprocess.call", return_value=0) as call:
             self.assertEqual(chain.main(self.job), 0)
             commands = [c.args[0] for c in call.call_args_list]
-            self.assertEqual([cmd[3] for cmd in commands], ["encode.py", "verify.py", "crops.py"])
+            self.assertEqual([Path(cmd[3]).name for cmd in commands], ["rehearse.py", "encode.py", "verify.py", "crops.py"])
             self.assertFalse(any("--full" in cmd for cmd in commands))
 
     def test_no_auto_second_run_on_calibrate(self):

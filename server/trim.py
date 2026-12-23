@@ -63,6 +63,12 @@ def plan(packets, keep, crf, number=lambda packet: None):
     return patch.split(pieces, number)
 
 
+def uneven(times, step):
+    """Whether some frame is not where the frame rate says: the sound is cut by it."""
+    start = min(times)
+    return any(abs(t - start - i * step) > step / 2 for i, t in enumerate(sorted(times)))
+
+
 def moved(t, spans):
     """The time in the new file of a time of the old one; what is taken out has the time of what follows it."""
     return sum(min(max(t, a), b) - a for a, b in spans)
@@ -148,7 +154,14 @@ def main(folder):
         spans = [(first + a * fdur, first + (b + 1) * fdur) for a, b in what["keep"]]
         if not what["keep"][0][0]:
             spans[0], first = (0, spans[0][1]), 0  # with whatever is heard before the first picture
-        patch.build(c, folder, job, what, lambda stored, number: plan(stored, what["keep"], job["crf"], number), lambda stop: rest(c, folder, what["base"], spans, first, stop))
+
+        def planned(stored, number):
+            if uneven([p[0] for p in stored], fdur):
+                c.log("ERROR: variable frame rate: the sound cannot be cut where the picture is", str(folder / "encode.log"))
+                sys.exit(1)
+            return plan(stored, what["keep"], job["crf"], number)
+
+        patch.build(c, folder, job, what, planned, lambda stop: rest(c, folder, what["base"], spans, first, stop))
     return check(c, folder, job, json.loads(state.read_text(encoding="utf-8"))["pieces"])
 
 

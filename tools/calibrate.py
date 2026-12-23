@@ -64,27 +64,49 @@ if a.auto:
     if {k: sc.get(k) for k in want} != want:
         print("Picking the samples (bitrate, SI/TI, luma)...", flush=True)
         sc = pick_scenes(a.source, a.seconds, a.auto, a.crop)
-        json.dump(sc, open("scenes.json", "w", encoding="utf-8"), indent=1)
+        write_json("scenes.json", sc)
     for w in sc["picks"]:
         print(f"sample min {w['t'] / 60:5.1f}  {w['role']:<15} {w['kbps']:6.0f} kb/s  SI {w['si']:5.1f}  TI {w['ti']:5.1f}  "
               f"luma {w['luma']:5.1f}", flush=True)
     times = [w["t"] for w in sc["picks"]]
     if len(times) < a.auto:
         print(f"NOTE: only {len(times)} samples fit in this source (asked {a.auto})", flush=True)
+if note := vmaf_note(width, hdr):
+    print(note, flush=True)
+
+
+def whole(out, src):
+    """An encode of a sample that was not cut half way: as many frames as its sample, but for leading ones without picture."""
+    try:
+        return 0 <= count_packets(src) - count_packets(out) <= 16
+    except (RuntimeError, LookupError, ValueError):
+        return False
+
+
+if (tags := source_tags(a.source)) and not os.path.exists("source_tags.txt"):   # samples from before the colour fix are not comparable
+    for old in [f for f in os.listdir(".") if f.startswith("enc_")]:
+        os.replace(old, "old_" + old)
+    if os.path.exists("calibrate_results.json"):
+        os.replace("calibrate_results.json", "old_calibrate_results.json")
+    with open("source_tags.txt", "w", encoding="utf-8") as fh:
+        fh.write(tags + "\n")
 rows = []   # (sample minute, set name, crf, hmean, p1, min, size ratio, seconds, fps, ssimu2 mean, ssimu2 p5)
 for t in times:
     src = f"src_{int(t)}.mkv"
     if not os.path.exists(src):   # -c copy cut: starts on a keyframe, identical bits to the source
         run([FFMPEG, "-hide_banner", "-v", "error", "-y", "-ss", fmt(t), "-i", a.source, "-t", fmt(a.seconds),
-             "-map", "0:v:0", "-c", "copy", src])
+             "-map", "0:v:0", "-c", "copy", "tmp_" + src])
+        os.replace("tmp_" + src, src)   # the name only when it is whole: --reuse trusts it
     for name, enc, params, crf_list in sets:
         preset = a.preset if enc == "x265" else a.av1_preset
         for crf in crf_list:
             out = f"enc_{int(t)}_{name}_crf{crf:g}.mkv"
-            reused = a.reuse and os.path.exists(out)
+            reused = a.reuse and os.path.exists(out) and whole(out, src)
             t0 = time.time()
             if not reused:
-                run_encode(enc, params, crf, preset, hdr, width, src, out, vf=f"crop={a.crop}" if a.crop else None)
+                run_encode(enc, params, crf, preset, hdr, width, src, "tmp_" + out,
+                           vf=",".join(filter(None, [tags, a.crop and f"crop={a.crop}"])) or None)
+                os.replace("tmp_" + out, out)
             el = time.time() - t0
             v = vmaf_pairs(out, src, crop=a.crop, log="cal.json")
             ratio = os.path.getsize(out) / os.path.getsize(src)
@@ -97,8 +119,7 @@ for t in times:
             res = [r for r in (json.load(open("calibrate_results.json", encoding="utf-8"))
                                if os.path.exists("calibrate_results.json") else [])
                    if (r["minute"], r["set"], r["crf"]) != rows[-1][:3]]
-            json.dump(res + [dict(zip(keys, rows[-1]), encoder=enc, target=a.target)],
-                      open("calibrate_results.json", "w", encoding="utf-8"), indent=1)
+            write_json("calibrate_results.json", res + [dict(zip(keys, rows[-1]), encoder=enc, target=a.target)])
             print(f"min {int(t/60):>3} {name:<10} CRF {crf:<5g} VMAF {v['hmean']:6.2f}  worst1% {v['p1']:6.2f}  "
                   f"min {v['min']:6.2f}  size {ratio:5.1%}  " + ("(reused encode)" if reused else f"{el:5.0f}s ({fps:.1f} fps)")
                   + (f"  SSIMU2 {ss['mean']:6.2f} p5 {ss['p5']:6.2f} (offset {ss['offset']:+d}, window "

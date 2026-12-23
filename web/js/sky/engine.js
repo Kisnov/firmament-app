@@ -19,8 +19,6 @@ export class Sky {
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
     document.addEventListener('visibilitychange', () => { this.touch(); });
-    const loop = t => { this.frame(t); requestAnimationFrame(loop); };
-    requestAnimationFrame(loop);
   }
 
   init() {
@@ -38,7 +36,7 @@ export class Sky {
       return { p, u };
     };
     this.pStar = prog(S.starVS, S.starFS); this.pDown = prog(S.quadVS, S.downFS); this.pUp = prog(S.quadVS, S.upFS); this.pTone = prog(S.quadVS, S.toneFS);
-    this.empty = gl.createVertexArray(); this.chain = null;
+    this.empty = gl.createVertexArray(); this.chain = this.old = null;
   }
 
   resize() {
@@ -127,6 +125,7 @@ export class Sky {
 
   /** Where the camera looks: null = whole sky, {titleId, id?, frame?}. */
   look(sel, ms = 1400) {
+    if (this.eased && performance.now() - this.eased > 30000) { this.quality = this.budget = 1; this.eased = 0; }      // what slowed it down may be over: try whole again
     const g = sel && this.galaxies.find(x => x.titleId === sel.titleId), item = g && sel.id ? this.items.get(sel.id) : g?.items.length === 1 ? g.items[0] : null;
     this.focus = g ? { g, item } : null; this.pick = item && sel.frame != null ? { item, frame: sel.frame, from: sel.from ?? -1, to: sel.to ?? -1 } : null;
     const c = this.cam, T = this.ms(ms);
@@ -148,7 +147,9 @@ export class Sky {
   rim(g, r, up = 0) { return Array.from({ length: 24 }, (_, i) => [g.x + Math.cos(i * Math.PI / 12) * r, up * CEL.lift, g.z + Math.sin(i * Math.PI / 12) * r]); }
   radial(it, frame) { return Math.PI / 2 - angle(it.turn + frame / it.frames * it.span); }
   carta(on) { this.morphTo = on ? 1 : 0; if (still.matches) this.morph = this.morphTo; this.touch(); }
-  touch() { this.dirty = true; }
+  /** Something changed: draw. Frames are asked for one by one, and none while the sky is still. */
+  touch() { this.dirty = true; this.wake(); }
+  wake() { this.raf ??= requestAnimationFrame(t => { this.raf = null; this.frame(t); }); }
   inset(right, bottom, left = 0, top = 0) { if (this.cam.insetT !== top || this.cam.insetR !== right || this.cam.insetB !== bottom || this.cam.insetL !== left) { this.cam.insetR = right; this.cam.insetL = left; this.cam.insetB = bottom; this.cam.insetT = top; this.touch(); } }
 
   /** Nearest star to a point of the screen, from the layout formula (no GPU readback). */
@@ -192,9 +193,9 @@ export class Sky {
       const goal = !it.vao ? 0 : this.shown(it), k = still.matches ? 1 : 1 - Math.exp(-dt / 260);
       if (Math.abs(goal - it.fade) > .002) { it.fade = lerp(it.fade, goal, k); this.dirty = true; } else it.fade = goal;
     }
-    if (!this.dirty) { this.run = 0; return; }
+    if (!this.dirty) { this.run = 0; this.last = null; return; }
     this.dirty = false; this.draw(); this.on.draw?.(this.cam.matrix());
-    this.governor(dt);
+    this.governor(dt); this.wake();
   }
   chainOk() { return this.cv.width > 0; }
   shown(it) {
@@ -206,7 +207,7 @@ export class Sky {
   governor(dt) {
     this.run = (this.run ?? 0) + 1; if (this.run < 6) return;
     this.slow = this.slow * .92 + dt * .08;
-    if (this.slow > 27) { if (this.quality > .7) { this.quality = .7; this.chain = null; } else if (this.budget > .25) this.budget *= .75; this.slow = 16; this.dirty = true; }
+    if (this.slow > 27) { if (this.quality > .7) { this.quality = .7; this.chain = null; } else if (this.budget > .25) this.budget *= .75; this.slow = 16; this.eased = performance.now(); this.dirty = true; }
   }
 
   draw() {

@@ -6,16 +6,18 @@ const INK = '#e6eaf5', MUTED = '#a3afd0', GOLD = '#f2d479', LINE = '#33457c', WA
 let K = 1; const din = px => `400 ${px * K}px Bahnschrift,"Segoe UI",sans-serif`, read = px => `${px * K}px "Segoe UI Variable Text","Segoe UI",sans-serif`;
 /** Minutes into a film, so that they never look like the number of a scene. */
 const mark = s => s < 3600 ? `${Math.round(s / 60)} min` : `${Math.floor(s / 3600)} h${s % 3600 ? ' ' + String(Math.round(s % 3600 / 60)).padStart(2, '0') : ''}`;
+/** Whether two segments cross. */
+const cut = (a, b, c, d) => { const s = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]); return s(a, b, c) * s(a, b, d) < 0 && s(c, d, a) * s(c, d, b) < 0; };
 const hit = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
 
 export class Marks {
-  constructor(canvas, names, sky, pick) { this.cv = canvas; this.names = names; this.sky = sky; this.pick = pick; this.hover = null; this.worst = null; this.crops = []; this.tri = []; this.btn = new Map(); this.line = new Map(); }
+  constructor(canvas, names, sky, pick) { this.cv = canvas; this.names = names; this.sky = sky; this.pick = pick; this.hover = null; this.worst = null; this.crops = []; this.tri = []; this.btn = new Map(); this.line = new Map(); this.facts = new Map(); this.notes = []; this.eps = []; }
   sync() {                                           // one real button per galaxy: reachable without the canvas
     const seen = new Set();
     for (const g of this.sky.galaxies) {
       seen.add(g.titleId); const n = g.items.reduce((a, i) => a + (i.ghost ? 0 : i.live ? i.done ?? 0 : i.frames), 0), live = g.items.some(i => i.live);
       if (!this.btn.has(g.titleId)) { const b = h('button', { onclick: () => this.pick(g.titleId) }); this.btn.set(g.titleId, b); this.names.append(b); }
-      const b = this.btn.get(g.titleId), wait = this.line.get(g.titleId), key = g.name + n + live + wait; if (b.dataset.k !== key) { b.dataset.k = key; b.title = g.name; b.replaceChildren(h('span', g.name), h('small', g.ghost ? wait ?? 'Sense estrelles encara' : live && g.items.length === 1 ? `S’està encodant: ${num(n)} frames` : `${num(n)} estrelles${live ? ', i creixent' : ''}${wait ? `. ${wait}` : ''}`)); }
+      const b = this.btn.get(g.titleId), wait = this.line.get(g.titleId), fact = this.facts.get(g.titleId), key = g.name + n + live + wait + fact; if (b.dataset.k !== key) { b.dataset.k = key; b.title = g.name; b.replaceChildren(h('span', g.name), h('small', g.ghost ? wait ?? 'Sense estrelles encara' : live && g.items.length === 1 ? 'S’està encodant' : `${fact ?? ''}${live ? '. S’hi encoda més' : ''}${wait ? `. ${wait}` : ''}`)); }
     }
     for (const [k, b] of this.btn) if (!seen.has(k)) { b.remove(); this.btn.delete(k); }
   }
@@ -24,7 +26,7 @@ export class Marks {
     if (cv.width !== s.cv.width || cv.height !== s.cv.height) { cv.width = s.cv.width; cv.height = s.cv.height; }
     x.setTransform(d, 0, 0, d, 0, 0); x.clearRect(0, 0, c.w, c.h); K = big(); this.tri = []; x.font = read(13); x.textBaseline = 'middle';
     const moving = s.morph > 0 && s.morph < 1, cel = s.morph === 0;
-    this.label(m, cel && !s.focus);
+    this.label(m, cel && !s.focus); if (cel && !s.focus && !s.dimmed && c.w > 900 && this.notes.length) this.turns(x, m); this.explain(x, m, cel && !s.focus && !s.dimmed && c.w > 900 && !document.body.classList.contains('far'));
     if (cel) this.ahead(x, m);
     if (!moving) cel ? this.rings(x, m) : this.axes(x, m);
     if (moving) return;
@@ -41,16 +43,45 @@ export class Marks {
       const low = c.project([g.x, (p1 - TARGET) * CEL.lift, g.z + g.radius], m); if (q.length < 16) continue;
       const top = c.project([g.x, (100 - TARGET) * CEL.lift, g.z - g.radius - CEL.spread], m); discs.set(g, [Math.min(...q.map(p => p[0])), Math.min(...q.map(p => p[1]), top?.[1] ?? 1e4), Math.max(...q.map(p => p[0])), Math.max(...q.map(p => p[1]), low?.[1] ?? 0)]);
     }
+    this.taken = taken; this.discs = discs;
     for (const g of s.galaxies) {
       const b = this.btn.get(g.titleId), D = discs.get(g); if (!b) continue;
       b.style.visibility = D ? 'visible' : 'hidden'; if (!D) continue;
       const w = b.offsetWidth, hh = b.offsetHeight, cx = Math.max(w / 2 + 8, Math.min(right - w / 2 - 8, (D[0] + D[2]) / 2));
       const spots = [D[3] + 4, D[1] - hh - 4, D[3] + 4 + hh, D[1] - 2 * hh - 4].map((y, i) => {
-        const r = [cx - w / 2, y, cx + w / 2, y + hh]; let cost = i * 60 + (y < (c.w <= 900 ? 34 : 50) || y + hh > c.h - c.insetB + (c.w <= 900 ? 40 : 0) ? 4000 : 0);
+        const r = [cx - w / 2, y, cx + w / 2, y + hh]; let cost = i * 60 + (y < (c.w <= 900 ? 34 : 50) || y + hh > c.h - c.insetB + (c.w <= 900 ? 40 : 24) ? 4000 : 0);
         for (const t of taken) cost += hit(r, t) * 20; for (const [o, e] of discs) if (o !== g) cost += hit(r, [e[0] + (e[2] - e[0]) * .1, e[1] + (e[3] - e[1]) * .1, e[2] - (e[2] - e[0]) * .1, e[3] - (e[3] - e[1]) * .1]);
         return { r, y, cost };
       }).sort((p, q) => p.cost - q.cost)[0];
       taken.push(spots.r); b.style.transform = `translate(${Math.round(cx)}px, ${Math.round(spots.y)}px) translateX(-50%)`;
+    }
+  }
+  /** Which episode is which: the first, the last and the one a note speaks of, with its whole turn traced. */
+  turns(x, m) {
+    x.font = din(13); x.textAlign = 'center'; x.textBaseline = 'middle'; this.eps = [];
+    for (const g of this.sky.galaxies) {
+      if (g.ghost) continue; const told = this.notes.map(n => n.turn && this.sky.items.get(n.item)).find(i => i?.g === g);
+      if (told) { x.beginPath(); let on = false; for (let i = 0; i <= 160; i++) { const f = told.frames * (g.series ? i / 160 : Math.min(1, (told.span - 1.6 + i / 160) / told.span)), p = this.sky.cam.project(thread(g, told, f), m); if (p) { on ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]); on = true; } } x.lineJoin = 'round'; x.strokeStyle = '#060a18b0'; x.lineWidth = 4 * K; x.stroke(); x.strokeStyle = INK; x.lineWidth = 1.5 * K; x.stroke(); }
+      if (!g.series || g.items.length < 3) continue;
+      for (const it of new Set([g.items[0], told, g.items.at(-1)])) { const p = it?.ep && this.sky.cam.project(thread(g, it, 0), m); if (!p) continue; const t = it.ep.replace(/^S\d+(?=E)/, ''), w = x.measureText(t).width / 2 + 5 * K; x.fillStyle = '#060a18d9'; x.fillRect(p[0] - w, p[1] - 9 * K, w * 2, 18 * K); this.eps.push([p[0] - w, p[1] - 9 * K, p[0] + w, p[1] + 9 * K]); x.fillStyle = INK; x.fillText(t, p[0], p[1] + K); }
+    }
+    x.textBaseline = 'alphabetic';
+  }
+  /** Notes that say what the drawing means, each tied to the stars it speaks of: {el, item, frames: any of these}. They go where they cover least. */
+  explain(x, m, on) {
+    const s = this.sky, c = s.cam, right = c.w - c.insetR - 12, taken = [...this.taken], lines = [], cross = ([p, q], t, pad = 5) => { for (let k = 0; k <= 40; k++) { const X = p[0] + (q[0] - p[0]) * k / 40, Y = p[1] + (q[1] - p[1]) * k / 40; if (X > t[0] - pad && X < t[2] + pad && Y > t[1] - pad && Y < t[3] + pad) return true; } return false; };
+    for (const n of this.notes) {
+      const it = on && s.items.get(n.item), at = it?.g ? n.frames.map(f => c.project(s.pos(it, f), m)).filter(Boolean) : []; n.el.style.visibility = at.length ? 'visible' : 'hidden'; if (!at.length) continue; if (n.lowest) { const y = Math.max(...at.map(q => q[1])) - 60 * K; at.splice(0, at.length, ...at.filter(q => q[1] > y)); }      // one of those that hang furthest, that nothing hides
+      const w = n.el.offsetWidth, hh = n.el.offsetHeight, own = this.discs.get(it.g); let best = null;
+      for (const [q, p] of at.entries()) for (const d of [70, 120, 190, 270, 360]) for (let i = 0; i < 12; i++) {
+        const a = i * Math.PI / 6, X = p[0] + Math.cos(a) * d * K, Y = p[1] + Math.sin(a) * d * K, r = [Math.cos(a) > .3 ? X : Math.cos(a) < -.3 ? X - w : X - w / 2, Math.sin(a) > .3 ? Y : Math.sin(a) < -.3 ? Y - hh : Y - hh / 2]; r.push(r[0] + w, r[1] + hh);
+        if (r[0] < 16 || r[1] < 64 || r[2] > right || r[3] > c.h - 96) continue;
+        let cost = d * 12 + (n.spot === `${q}|${d}|${i}` ? -400 : 0); for (const t of taken) cost += hit([r[0] - 10, r[1] - 10, r[2] + 10, r[3] + 10], t) * 30; for (const [g, e] of this.discs) cost += hit(r, e) * (e === own ? .8 : 1.2);
+        const end = [Math.max(r[0], Math.min(r[2], p[0])), Math.max(r[1], Math.min(r[3], p[1]))]; if ([...this.discs.values()].some(e => hit(r, e) > w * hh * .2) || taken.some(t => cross([p, end], t) || hit(r, t)) || lines.some(l => cross(l, r) || cut(...l, p, end))) continue; cost += this.eps.filter(t => cross([p, end], t, 0)).length * 1500;      // no line through a box, no box on another or on the drawing
+        if (!best || cost < best.cost) best = { cost, r, p, end, spot: `${q}|${d}|${i}` };
+      }
+      if (!best) { n.el.style.visibility = 'hidden'; continue; } n.spot = best.spot; const { r, p, end } = best; taken.push(r); lines.push([p, end]); n.el.style.transform = `translate(${Math.round(r[0])}px, ${Math.round(r[1])}px)`;
+      x.strokeStyle = x.fillStyle = n.el.tagName === 'A' ? GOLD : INK; x.lineWidth = 1.25 * K; x.beginPath(); x.moveTo(p[0], p[1]); x.lineTo(end[0], end[1]); x.stroke(); x.beginPath(); x.arc(p[0], p[1], 4 * K, 0, 7); x.fill();
     }
   }
   /** The path that stars will take: what is left of a running encode, or a whole film that waits. */
@@ -62,8 +93,22 @@ export class Marks {
       x.strokeStyle = '#5a6da8'; x.globalAlpha = s.dimmed ? .5 : it.ghost ? .8 : .55; x.lineWidth = 1; x.setLineDash([2, 5]); x.beginPath(); const step = it.frames / it.span / 90;
       for (let f = it.done ?? 0, on = false; f <= it.frames; f += step) { const p = s.cam.project(thread(it.g, it, f), m); if (p) { on ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]); on = true; } }
       x.stroke(); x.setLineDash([]); x.globalAlpha = 1;
+      if (it.flow) this.flow(x, m, it);
       const p = it.done && s.cam.project(thread(it.g, it, it.done), m); if (p) this.ring(x, p, 7);
     }
+  }
+  /** A film with no star yet: dust where its source is heavier, minute by minute, and the minutes that were measured. */
+  flow(x, m, it) {
+    const s = this.sky, { kbps, step, picks } = it.flow, top = Math.max(...kbps), F = 24 * step, warm = new Set(picks.map(p => Math.floor(p.t / step)));
+    if (it.dustOf !== it.flow) {
+      it.dustOf = it.flow; const many = kbps.map((v, i) => { const q = thread(it.g, it, Math.min(it.frames, (i + .5) * F)); return v / top * Math.hypot(q[0] - it.g.x, q[2] - it.g.z) / it.g.radius * 26000 / kbps.length; }); it.dust = kbps.map((v, i) => Array.from({ length: Math.round(many[i]) }, (_, k) => {
+        const u = (k + hash(i * 211 + k) / 2 ** 32) / many[i], n = hash(i * 997 + k * 13 + 5) / 2 ** 32 * 2 - 1, q = thread(it.g, it, Math.min(it.frames, (i + u) * F)), d = [q[0] - it.g.x, q[2] - it.g.z], l = Math.hypot(...d) || 1, r = 1 + n * Math.abs(n) * (.12 + .38 * v / top) / l;
+        return [it.g.x + d[0] * r, 0, it.g.z + d[1] * r];
+      }));
+    }
+    x.globalCompositeOperation = 'lighter';
+    it.dust.forEach((l, i) => { const hot = warm.has(i), w = (hot ? 1.9 : 1.3) * K; x.fillStyle = hot ? GOLD : '#a9bdf5'; l.forEach((q, k) => { const p = s.cam.project(q, m); if (p) { x.globalAlpha = hot ? .95 : [.4, .65, .95][k % 3]; x.fillRect(p[0], p[1], w, w); } }); });
+    x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
   }
   /** A series with no star yet: a turn per episode, a point per minute, gas where its frames will be, and a hole where an episode is missing. */
   season(x, m, it) {
@@ -154,7 +199,7 @@ export class Marks {
     this.ring(x, p, 12);
     const big = star?.vmaf == null ? 'Sense mesurar' : `VMAF ${num(star.vmaf, 1)}`, small = `${it.fps ? clock(k.frame / it.fps) : 'frame ' + num(k.frame)}${k.to > k.from && it.fps ? `, escena de ${num((k.to - k.from + 1) / it.fps, 1)} s` : ''}`;
     x.font = din(19); const w0 = x.measureText(big).width; x.font = read(13); const w = Math.max(w0, x.measureText(small).width) + 24;
-    const left = p[0] + 46 + w > c.w - c.insetR - 12, bx = left ? p[0] - 34 - w : p[0] + 34, by = Math.max(60, p[1] - 84);
+    const left = p[0] + 46 + w > c.w - c.insetR - 12, bx = left ? Math.max(12, p[0] - 34 - w) : p[0] + 34, by = c.w <= 900 ? 60 : Math.max(60, p[1] - 84);
     x.strokeStyle = GOLD; x.lineWidth = 1; x.beginPath(); x.moveTo(p[0] + (left ? -9 : 9), p[1] - 9); x.lineTo(left ? bx + w : bx, by + 50); x.stroke();
     x.fillStyle = '#0a1126f0'; x.strokeStyle = '#5a6da8'; x.beginPath(); x.roundRect(bx, by, w, 50, 4); x.fill(); x.stroke();
     x.textAlign = 'left'; x.fillStyle = INK; x.font = din(19); x.fillText(big, bx + 12, by + 17); x.font = read(13); x.fillStyle = MUTED; x.fillText(small, bx + 12, by + 36);
@@ -200,7 +245,7 @@ export class Marks {
     it.trend ??= soft(Array.from({ length: N }, (_, i) => { const v = it.vm.slice(Math.floor(i * it.count / N), Math.floor((i + 1) * it.count / N)).filter(k => k !== 65535).sort(); return v.length ? [v[v.length >> 1] / 600, v[Math.floor(v.length * .01)] / 600] : null; }));
     const floor = this.sky.floor(), draw = (k, col, w) => { x.beginPath(); let on = false, end; it.trend.forEach((t, i) => { const p = t && P(l + (i + .5) / N * CARTA.w, y(Math.max(floor, t[k]))); if (!p) return void (on = false); on ? x.lineTo(p[0], p[1]) : x.moveTo(p[0], p[1]); on = true; end = p; }); x.lineJoin = 'round'; x.strokeStyle = '#060a18b0'; x.lineWidth = w + 2.5; x.stroke(); x.strokeStyle = col; x.lineWidth = w; x.stroke(); return end; };
     const a = draw(1, '#ffd9a8', 1.25), b = draw(0, INK, 2); x.textAlign = 'left';
-    if (b) this.text(x, 'mediana', b[0] + 8, b[1], INK); if (a) this.text(x, 'pitjor 1 %', a[0] + 8, Math.max(a[1], (b?.[1] ?? 0) + 18), '#ffc887');
+    if (b) this.text(x, 'mediana', b[0] + 8, b[1], INK); if (a) ['pitjor 1 %', 'de cada tram'].forEach((t, i) => this.text(x, t, a[0] + 8, Math.max(a[1], (b?.[1] ?? 0) + 18) + 16 * i, '#ffc887'));
   }
   text(x, t, px, py, col) { x.lineWidth = 4; x.strokeStyle = '#060a18'; x.lineJoin = 'round'; x.strokeText(t, px, py); x.fillStyle = col; x.fillText(t, px, py); }
 }

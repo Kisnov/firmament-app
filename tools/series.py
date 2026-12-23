@@ -11,7 +11,7 @@ Downloads in progress: only sources whose size is stable and whose track layout 
 taken. While fewer than "expected" episodes are finished, it rescans the source folder every few minutes.
 Stops on the first failure (a systemic problem would otherwise repeat 25 times). Create SERIESDIR/STOP to stop
 cleanly after the current episode."""
-import argparse, glob, json, os, re, subprocess, sys, time
+import argparse, fnmatch, json, os, re, subprocess, sys, time
 from common import *
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -71,7 +71,7 @@ def summary(rows):
         lines.append(f"{r['ep']:<8}{r.get('frames', 0):>8}{r.get('size_gb', 0):>9.2f}{r.get('mbps', 0):>7.1f}"
                      f"{r.get('hmean', 0):>9.2f}{r.get('p1', 0):>7.2f}{r.get('min', 0):>7.2f}{r.get('flac_mb', 0):>9.0f}"
                      + ("  < target" if r.get("hmean", 99) < cfg.get("vmaf_target", 95) else ""))
-    json.dump(rows, open(os.path.join(sdir, "series_summary.json"), "w", encoding="utf-8"), indent=1)
+    write_json(os.path.join(sdir, "series_summary.json"), rows)
     open(os.path.join(sdir, "series_summary.txt"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
 
 
@@ -89,7 +89,7 @@ def episode(src, ref_layouts):
     out = out_name(src)
     job = dict(source=src.replace("\\", "/"), output=out.replace("\\", "/"),
                **{k: fill(v, jobdir) for k, v in c["job"].items()})
-    json.dump(job, open(os.path.join(jobdir, "job.json"), "w", encoding="utf-8"), indent=1, ensure_ascii=False)
+    write_json(os.path.join(jobdir, "job.json"), job, ensure_ascii=False)
     if a.dry_run:
         log(f"{ep}: would encode -> {os.path.basename(out)}", LOG); return None
     # Reference layout = first episode taken with the same overrides (no overrides = the normal episodes)
@@ -177,7 +177,8 @@ if not a.dry_run:
     os.makedirs(cfg["output_dir"], exist_ok=True)
 rows, refs = {}, {}
 while True:
-    srcs = sorted(glob.glob(os.path.join(glob.escape(cfg["source_dir"]), cfg.get("pattern", "*.mkv"))))
+    named = re.compile(fnmatch.translate(cfg.get("pattern", "*.mkv")), re.I).match   # capitals do not count, as on Windows
+    srcs = sorted(os.path.join(cfg["source_dir"], n) for n in os.listdir(cfg["source_dir"]) if named(n) and not n.startswith("."))
     for src in [s for s in srcs if ep_id(s) not in rows]:
         if os.path.exists(STOP):
             log("STOP file found: stopping cleanly (delete it and run again to resume)", LOG); sys.exit(0)

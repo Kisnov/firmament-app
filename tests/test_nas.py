@@ -26,6 +26,7 @@ class NasTests(unittest.TestCase):
         self.app = App(self.root, base / "state")
         self.addCleanup(self.app.sky.pool.shutdown)
         self.nas = self.app.nas
+        self.nas.data["me"] = "pc"
         self.enterContext(patch("server.nas.SETTLE", 0))
         self.enterContext(patch("server.nas.ROOM", 0))
         self.problems = self.enterContext(patch("server.nas.check.problems", return_value=[]))
@@ -154,6 +155,109 @@ class NasTests(unittest.TestCase):
         self.assertEqual([r["name"] for r in self.view()["rows"]], ["Alba.mkv", "Boira.mkv"])
         self.assertEqual((self.root / "entrada/Boira.mkv").read_bytes(), b"film" * 1000)
 
+    def test_a_file_that_appears_during_the_copy_stays(self):
+        real, spots = nas.copy, dict(take=self.root / "entrada/Alba.mkv", give=self.share / "fets/movies/Alba.mkv")
+        self.drop("film/Alba.mkv")
+        for spot in spots.values():
+            def meanwhile(*args):
+                write(spot, b"somebody else's")
+                return real(*args)
+            with patch("server.nas.copy", meanwhile):
+                self.nas.tick()
+            self.assertEqual(spot.read_bytes(), b"somebody else's")
+            self.title()
+            self.nas.send(dict(name="Alba", verdict=dict(state="publish")), {})
+        self.assertEqual([r["reason"] for r in self.nas.rows], ["Ja hi ha un altre fitxer amb aquest nom."])
+
+    def test_a_source_that_changes_during_the_copy(self):
+        source, real = self.drop("film/Alba.mkv"), nas.copy
+
+        def meanwhile(*args):
+            done = real(*args)
+            write(source, b"FILM" * 1500)
+            return done
+
+        with patch("server.nas.copy", meanwhile):
+            self.nas.tick()
+        self.assertFalse((self.root / "entrada/Alba.mkv").exists())
+        self.nas.tick()
+        self.assertEqual((self.root / "entrada/Alba.mkv").read_bytes(), b"FILM" * 1500)
+
+    def test_a_change_within_the_same_second(self):
+        source, real = self.drop("film/Alba.mkv"), nas.copy
+        size, at = source.stat().st_size, source.stat().st_mtime_ns // 10**9 * 10**9
+
+        def meanwhile(*args):
+            done = real(*args)
+            write(source, b"x" * size)
+            os.utime(source, ns=(at + 5000, at + 5000))
+            return done
+
+        os.utime(source, ns=(at, at))
+        with patch("server.nas.copy", meanwhile):
+            self.nas.tick()
+        self.assertFalse((self.root / "entrada/Alba.mkv").exists())
+
+    def test_a_copy_that_a_power_cut_spoiled_is_made_again(self):
+        data = os.urandom(300_000)
+        self.drop("film/Alba.mkv", data)
+
+        def cut(source, part, resume, tell):
+            part.write_bytes(data[:65536] + bytes(65536) + data[131072:262144])
+            raise OSError("power")
+
+        with patch("server.nas.BLOCK", 65536), patch("server.nas.BACK", 65536):
+            with patch("server.nas.copy", cut):
+                self.nas.tick()
+            self.nas.tick()
+        self.assertEqual((self.root / "entrada/Alba.mkv").read_bytes(), data)
+
+    def test_what_cannot_be_read_does_not_stop_the_rest(self):
+        self.drop("film/Alba.mkv")
+        real = nas.stamp
+
+        def broken(path):
+            if path.name == "Boira.mkv":
+                raise PermissionError(13, "Denied")
+            return real(path)
+
+        self.drop("anim2d/Boira.mkv")
+        with patch("server.nas.stamp", broken):
+            self.nas.tick()
+            self.nas.tick()
+        self.assertEqual((self.nas.state, [(r["name"], r["state"]) for r in self.nas.rows]), ("ok", [("Boira.mkv", "problem")]))
+        self.assertTrue((self.root / "entrada/Alba.mkv").is_file())
+
+    def test_a_name_too_long_for_its_temporary_one(self):
+        name = "L" * 240 + ".mkv"
+        self.assertEqual(nas.temporary(self.root / "Alba.mkv", "pc").name, "Alba.mkv.pc.firmament.part")
+        self.assertLess(len(nas.temporary(self.root / name).name), 100)
+
+    @unittest.skipIf(WINDOWS, "making links needs a special account there")
+    def test_a_share_that_is_a_link(self):
+        link = self.share.with_name("link")
+        link.symlink_to(self.share)
+        self.nas.settings(dict(share=str(link)))
+        self.drop("film/Alba.mkv")
+        self.nas.tick()
+        self.assertTrue((self.root / "entrada/Alba.mkv").is_file())
+
+    @unittest.skipIf(WINDOWS, "making links needs a special account there")
+    def test_a_link_into_the_workspace_is_refused(self):
+        for target in (self.root / "entrada", self.root.parent):
+            link = self.share.with_name("link")
+            link.unlink(missing_ok=True)
+            link.symlink_to(target)
+            with self.assertRaisesRegex(Error, "espai de treball"):
+                self.nas.settings(dict(share=str(link)))
+
+    def test_looks_less_often_when_there_is_nothing(self):
+        self.nas.tick()
+        self.assertEqual(self.nas.every, nas.QUIET)
+        self.drop("film/Alba.mkv")
+        self.nas.tick()
+        self.assertEqual(self.nas.every, 30)
+
     def test_dies_between_the_name_and_the_note(self):
         self.drop("film/Alba.mkv")
         self.nas.tick()
@@ -198,7 +302,7 @@ class NasTests(unittest.TestCase):
         self.nas.tick()
         self.assertEqual((list((self.root / "entrada").iterdir()), list(self.nas.trouble)), ([], ["film/Alba.mkv"]))
         self.title()
-        (self.share / "fets/movies/Alba.mkv.firmament.part").symlink_to(outside)
+        (self.share / "fets/movies/Alba.mkv.pc.firmament.part").symlink_to(outside)
         self.nas.send(dict(name="Alba", verdict=dict(state="publish")), {})
         self.nas.tick()
         self.assertEqual((self.nas.of("Alba")["state"], outside.read_bytes()), ("failed", b"mine"))
@@ -287,7 +391,7 @@ class NasTests(unittest.TestCase):
             self.nas.tick()
         self.assertIn("no és igual", self.nas.of("Alba")["reason"])
         self.assertFalse(self.nas.of("Alba")["warned"])  # nothing to force: only another try can help
-        self.assertEqual([p.name for p in (self.share / "fets/movies").iterdir()], ["Alba.mkv.firmament.part"])
+        self.assertEqual([p.name for p in (self.share / "fets/movies").iterdir()], ["Alba.mkv.pc.firmament.part"])
         self.nas.send(dict(name="Alba", verdict=dict(state="publish")), {})
         with patch("server.nas.BACK", 10):  # what was there is bad at its start, far from where the copy goes on
             self.nas.tick()
@@ -456,3 +560,8 @@ class CheckTests(unittest.TestCase):
         cfg = dict(source=__file__, mkvmerge_source_args=["--no-video", "--chapters", "x.xml"])
         self.assertIn("a mà", self.found(cfg=cfg)[0])
         self.assertIn("font", check.problems(dict(source="Z:/no.mkv"), "x.mkv")[0])
+
+    def test_lengths_that_mkvmerge_does_not_tell(self):
+        track = lambda: dict(id=1, type="audio", codec="FLAC", properties={})
+        with patch("server.check._inspect", side_effect=[dict(tracks=[track()]), dict(streams=[dict(index=1, tags=dict(DURATION="00:01:30.500000000"))])]):
+            self.assertEqual(check.seconds(check.tracks("x.mkv")[0]), 90.5)

@@ -30,7 +30,7 @@ export async function talla({ title: t, ep, app }) {
   const chap = chapters.length > 1 ? h('select', { 'aria-label': 'Ves a un capítol', onchange: () => { if (chap.value !== '') move(+chap.value); chap.value = ''; } }, h('option', { value: '' }, 'Capítols'), chapters.map((c, i) => h('option', { value: c.frame }, `${clock(c.frame / fps)}  ${c.name || `Capítol ${i + 1}`}`))) : null;
 
   const mark = h('button.btn', { type: 'button', onclick: () => { if (open == null) { open = now; draw(); } else take(open, now); } }), drop = h('button.quiet', { type: 'button', onclick: () => { open = null; draw(); mark.focus(); } }, 'Deixa-ho');
-  const before = h('button.btn', { type: 'button', onclick: () => take(0, now - 1) }, 'Treu tot el d’abans'), after = h('button.btn', { type: 'button', onclick: () => take(now + 1, last) }, 'Treu tot el de després');
+  const before = h('button.btn', { type: 'button', onclick: () => take(0, now - 1) }, 'Treu tot el que hi ha abans'), after = h('button.btn', { type: 'button', onclick: () => take(now + 1, last) }, 'Treu tot el que hi ha després');
   const list = h('ul.list.outs'), sum = h('p', { role: 'status' }), why = h('p.small.why', { role: 'alert' }), go = h('button.btn.main', { type: 'button', onclick: () => send() }, 'Fes el fitxer tallat');
   const draw = () => {
     const pc = n => n / frames * 100 + '%', live = open == null ? [] : [[Math.min(open, now), Math.max(open, now)]], k = kept(), left = k.reduce((s, r) => s + r.to - r.from + 1, 0), tiny = k.find(r => r.to - r.from + 1 < SHORT);
@@ -51,6 +51,6 @@ export async function talla({ title: t, ep, app }) {
     pic, h('div.filmbar', bar, marks),
     h('div.steps', jump('−10 s', '10 segons enrere', -10 * S), jump('−1 s', '1 segon enrere', -S), jump('−1', 'Un frame enrere', -1), place, jump('+1', 'Un frame endavant', 1), jump('+1 s', '1 segon endavant', S), jump('+10 s', '10 segons endavant', 10 * S), chap),
     h('div.actions', mark, drop, before, after), list, sum, why,
-    h('div.actions', go, h('button.btn', { type: 'button', onclick: () => box.close() }, 'Deixa-ho com està'))));
+    h('div.actions', go, h('button.btn', { type: 'button', onclick: () => box.close() }, 'Ara no'))));
   move(0); bar.focus();
 }

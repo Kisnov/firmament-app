@@ -1,16 +1,19 @@
 """Read the small workspace artifacts. No tools run here."""
+import os
 import re
 import statistics
 import time
 from pathlib import Path
 
-from .base import Error, digest, hdr4k, ident, read, safe
-from .runs import series_locked
+from .base import Error, digest, glance, hdr4k, ident, read, safe
+from .runs import WORKSHOPS, series_locked
 from .scenes import about
 from .sky import video_fps
 from .serie import files
 from .sources import seconds
 
+ENCODES = ("encode", "auto", "chain", "series", "patch", "trim")
+LEAD = 8  # packets at the start of a source that may decode to no frame (an open GOP), as encode.py allows
 SAMPLE = 60  # seconds that calibrate.py encodes at each point
 
 NAMES = dict(analyze="l’anàlisi", survey="l’anàlisi", calibrate="el calibratge", auto="el flux automàtic", chain="el flux d’encode", encode="l’encode",
@@ -26,7 +29,7 @@ def has_failed(tool):
 def explain(text):
     """What auto.py says when it stops, for a person."""
     if match := re.fullmatch(r"(\w+) failed, stopping", text):
-        return f"{has_failed(match[1])} i el flux automàtic s’ha aturat."
+        return f"{has_failed(match[1])} i el flux automàtic d’aquest títol s’ha aturat."
     if text.startswith("interlaced source"):
         return "La font és entrellaçada i aquest flux no desentrellaça."
     if text.startswith("crop not consistent"):
@@ -46,6 +49,8 @@ def verdict(title):
         return result("reject", "Hi ha finestres desalineades.")
     if title.get("cropsBad"):
         return result("reject", "Hi has vist pèrdua als crops finals.")
+    if title.get("absent"):
+        return result("pending", "El fitxer final ja no és a sortida. Si l’has mogut tu, no cal que facis res.")
     if title.get("trim"):  # nothing to measure or compare: it is a copy, but for the few frames beside each cut
         return result("publish", "Les unions són correctes. La resta és una còpia de l’encode.") if title["align"] else result(
             "pending", "Encara no s’ha tallat.")
@@ -54,7 +59,7 @@ def verdict(title):
     scores = title["vmaf"] or {}
     blocks = (scores.get("per30") or [])[:-1]  # Omit short credits block.
     mean, target = scores.get("hmean"), title["target"]
-    why = []
+    why = list(title.get("doubts") or [])
     if len(blocks) > 2 and min(blocks) < statistics.median(blocks) - 3:
         why.append(f"Bloc de 30 min núm. {blocks.index(min(blocks))+1} a {min(blocks):.1f}. Possible desalineament.")
     if mean is None:
@@ -70,6 +75,24 @@ def verdict(title):
         return result("review", *why)
     return result("publish", "Alineament correcte i crops mirats. " + (
         "És 4K HDR: no es mesura el VMAF sencer." if mean is None else f"VMAF mitjà {mean:.1f}.".replace(".", ",", 1)))
+
+
+def doubts(check):
+    """What verify.py measured and only wrote down: an encode that is not as long as its source, or does not start with it."""
+    why = []
+    source, encode = check.get("packets_src"), check.get("packets_enc")
+    if source is not None and encode is not None and not 0 <= source - encode <= LEAD:
+        n = lambda x: f"{x:,}".replace(",", ".")
+        why.append(f"L’encode té {n(encode)} frames i la font {n(source)}: {'hi falta un tros' if encode < source else 'en té de més'}.")
+    first, start = check.get("first_pts_src"), check.get("first_pts_enc")
+    if first is not None and start is not None and abs(start - first) > .002:
+        why.append(f"La imatge comença {abs(start - first) * 1000:.0f} ms {'després' if start > first else 'abans'} que a la font. Comprova que el so hi vagi a l’hora.")
+    return why
+
+
+def absent(output):
+    """Whether a finished file is not where it was made. None: nobody wrote down where."""
+    return not os.path.isfile(output) if output else None
 
 
 def length(config):
@@ -133,7 +156,7 @@ def progress(job):
     current = text.rsplit("] Source ", 1)[-1]
     if "] DONE:" in current:
         return {}
-    if "ERROR" in current:
+    if re.search(r"^\[[\d:]+\] ERROR", current, re.M):  # the name of the source is in the log too
         return dict(error=True)
     total = re.search(r"(\d+) chunks x (\d+) frames", current)
     rate = re.findall(r": (\d+(?:\.\d+)?) fps,", current[:300])
@@ -173,12 +196,34 @@ def progress(job):
                 live=age < (1800 if joining else 90))
 
 
+def tried(job, crf):
+    """Whether the samples of this CRF were compared with the source: what a person looks at before a yes."""
+    return crf is not None and any((folder / f"crops/crops_samples_crf{crf:g}.txt").is_file() for folder in (job, *job.glob("calib*")))
+
+
+def remaining(p):
+    """Share of an encode that is still to do, or None. The chunk where it was cut starts again."""
+    if p.get("joining"):
+        return 0
+    if not p.get("chunk") or not p["chunks"]:
+        return None
+    if p["total"]:
+        return p["frames"] / p["total"] if p["chunk"] == p["chunks"] else 1 - (p["chunk"] - 1) * p["frames"] / p["total"]
+    return 1 - (p["chunk"] - 1) / p["chunks"]
+
+
+def pace(rows):
+    """Seconds an episode takes, from those that are done. A row of a moment only read back what was there."""
+    hours = [r["hours"] for r in rows if (r.get("hours") or 0) >= .05]
+    return statistics.mean(hours) * 3600 if hours else None
+
+
 def news(job, path):
     """The progress of `path`, a title or an episode of it. What an encode of ours wrote before it ended is not somebody else at work."""
     p = progress(path)
     if p.get("live"):
         runs = ((record, read(record, {})) for record in children(job / "lab_runs", "*.json"))
-        if any(r.get("tool") in ("encode", "auto", "chain", "series", "patch", "trim") and (r.get("stopped") or r.get("code") is not None)
+        if any(r.get("tool") in ENCODES and (r.get("stopped") or r.get("gone") or r.get("code") is not None)
                and (mtime(record) or 0) >= p["lastNews"] for record, r in runs):
             p.update(live=False, eta=None)
     return p
@@ -200,6 +245,13 @@ def scores(data):
         return dict(hmean=data["hmean"], p1=data.get("p1"), min=data.get("min"), per30=data.get("per_30min"))
 
 
+def group(config):
+    """The release group that a title's own file names end with, or None."""
+    names = [config.get("output"), config.get("output_dir"), *(pair[-1] for pair in config.get("rename") or [] if pair)]
+    found = (re.search(r"(?:\]|\b(?:x26[45]|AV1))-(\w+)(?:\.mkv)?$", str(name or "")) for name in names)
+    return next((m[1] for m in found if m), None)
+
+
 def natural(name):
     return [int(s) if s.isdigit() else s for s in re.split(r"(\d+)", name)]
 
@@ -207,13 +259,22 @@ def natural(name):
 class Reader:
     def __init__(self, root, runs, sky):
         self.root, self.runs, self.sky = root, runs, sky
-        self.logs, self.files = {}, {}
+        self.logs, self.files, self.known = {}, {}, {}
 
     def snapshot(self):
+        with glance():
+            return self.scan()
+
+    def scan(self):
         self.alerts, self.active = [], []
         titles = []
         for job in children(safe(self.root, self.root / "jobs")):
             if not job.is_dir():
+                continue
+            try:
+                job.name.encode()
+            except UnicodeEncodeError:  # Linux allows it, but no answer can carry that name
+                self.alerts.append(dict(titleId=None, level="warn", text="Hi ha una carpeta a jobs amb un nom que no es pot llegir. Canvia-li el nom."))
                 continue
             try:
                 titles.append(self.title(job))
@@ -229,9 +290,25 @@ class Reader:
             self.logs[ident(log)] = log
         self.alerts.append(row)
 
+    def unchanged(self, path, make, *beside):
+        """make(), again only when one of these files has changed. What was written just now may change again with the same date."""
+        try:
+            stamps = [(s.st_ino, s.st_size, s.st_mtime_ns) for s in map(os.stat, (path, *beside))]
+        except OSError:
+            self.known.pop(path, None)
+            return make()
+        found = self.known.get(path)
+        if found and found[0] == stamps:
+            return found[1]
+        value = make()
+        if time.time() - max(s[2] for s in stamps) / 1e9 > 2:
+            self.known[path] = stamps, value
+        return value
+
     def load(self, job, path, default):
         try:
-            data = read(safe(job, path), default)
+            path = safe(job, path)
+            data = self.unchanged(path, lambda: read(path, default))
             if isinstance(data, type(default)):
                 return data
         except (Error, OSError):
@@ -268,7 +345,7 @@ class Reader:
         ranking = safe(path, path / "crops/crops.txt")
         crops = bool((mtime(ranking) or 0) >= encoded and ranking.is_file() and self.crop_items(path))
         ss = check.get("ssimu2")
-        return dict(align=align, dv=dv, sky=sky, vmaf=vmaf, cropsDone=crops,
+        return dict(doubts=doubts(check), align=align, dv=dv, sky=sky, vmaf=vmaf, cropsDone=crops,
                     cropsBad=crops and digest(ranking) in self.runs.rejected(job),
                     ssimu2=dict(mean=ss.get("mean"), p5=ss.get("p5")) if ss else None)
 
@@ -277,7 +354,7 @@ class Reader:
         return dict(id=ident(job), name=job.name, kind=kind, gone=False, mtime=mtime(job), profile=None,
                     crf=None, target=95, step=None, size=None, srcSize=None, vmaf=None, ssimu2=None,
                     align=None, dv=None, hdr4k=None, cropsDone=False, cropsSeen=False, cropsBad=False,
-                    verdict=dict(state="pending", reasons=[]), sky=None, cut=None, patch=None, trim=None)
+                    verdict=dict(state="pending", reasons=[]), sky=None, cut=None, patch=None, trim=None, group=None)
 
     def title(self, job):
         series = safe(job, job / "series.json").exists()
@@ -287,18 +364,18 @@ class Reader:
         t = self.empty(job, kind)
         records = self.runs.records(job)
         for r in records:
-            if r["tool"] == "audio" and r["running"]:
-                path = safe(job, job / "audio_sync" / (r["id"] + ".json"))
+            if r["tool"] in WORKSHOPS and r["running"]:
+                path = safe(job, job / WORKSHOPS[r["tool"]] / (r["id"] + ".json"))
                 status = read(path, {})
-                self.live(job, r, {}, stage=status.get("stage", "Iniciant el taller d’àudio"),
+                self.live(job, r, {}, stage=status.get("stage", "Començant"),
                           pct=status.get("pct"), lastNews=mtime(path))
-        records = [r for r in records if r["tool"] != "audio"]
+        records = [r for r in records if r["tool"] not in WORKSHOPS]
         if kind == "other":
             return t
         cfg = self.load(job, job / ("series.json" if series else "job.json"), {})
         data = cfg.get("job", {}) if series else cfg
         t.update(profile=data.get("profile"), crf=data.get("crf"), target=cfg.get("vmaf_target", 95),
-                 hdr4k=hdr4k(job) if cfg and not series else data.get("hdr4k"))
+                 hdr4k=hdr4k(job) if cfg and not series else data.get("hdr4k"), group=group(cfg))
         run = next((r for r in records if r.get("running")), {})
         failed = tail(safe(job, job / "auto.log")).splitlines()[-1:]
         if records and (mtime(job / "auto.log") or 0) < records[0]["start"]:
@@ -306,11 +383,13 @@ class Reader:
         failed = failed[0].split("ERROR: ", 1)[1] if failed and "ERROR: " in failed[0] else None
         if records and records[0].get("code") and not records[0].get("stopped") and not failed:
             r = records[0]
-            self.alert(job, f"{has_failed(r['tool'])}. Mira’n el registre.",
-                       safe(job, job / r["log"]), "bad")
+            log = safe(job, job / r["log"])
+            self.alert(job, "Ha fallat l’assaig de Dolby Vision, i l’encode no ha començat. Mira’n el registre."
+                       if r["tool"] == "chain" and "Dolby Vision rehearsal FAILED" in tail(log) else f"{has_failed(r['tool'])}. Mira’n el registre.",
+                       log, "bad")
         t.update(patch=about(data, self.root), trim=about(data, self.root, "trim"))
         if series:
-            self.series(job, cfg, t, run)
+            self.series(job, cfg, t, run, records)
             if not t["episodes"]:  # still being prepared: the same steps as a film
                 t["srcSize"] = self.total(job, cfg)
                 t["step"] = ("calibrate" if run.get("tool") == "calibrate" else "encode" if t["cropsSeen"]
@@ -319,6 +398,7 @@ class Reader:
         t.update(size=self.size("sortida", data.get("output")), srcSize=self.size("entrada", data.get("source")))
         t.update(self.quality(job, job, t))
         encoded = safe(job, job / "encode_state.json").exists() or t["align"] is not None
+        t["absent"] = encoded and absent(data.get("output"))
         t["cropsSeen"] = self.runs.reviewed(job) if encoded else self.runs.approved(job)
         if encoded and t["trim"]:
             t["step"] = "done" if t["align"] == "ok" else "encode"
@@ -332,20 +412,28 @@ class Reader:
         else:
             t["step"] = "calibrate" if t["profile"] else "decisions"
         t["verdict"] = verdict(t)
-        if encoded and t["verdict"]["state"] != "publish":
+        gone = t.pop("absent")
+        del t["doubts"]
+        if encoded and t["verdict"]["state"] != "publish" and (not gone or t["verdict"]["state"] == "reject"):
             for reason in t["verdict"]["reasons"]:
                 self.alert(job, reason, level="bad" if t["verdict"]["state"] == "reject" else "warn")
+        p = news(job, job)
+        if p and (gone or not encoded) and not (run or p.get("live") or p.get("error")):  # the old results stay while it is encoded again
+            if gone:
+                t["step"] = "encode"
+            left = remaining(p)
+            secs = left and (left * p["total"] / p["fps"] if p["total"] and p["fps"] else (work(job, data) or 0) * left)
+            t["cut"] = self.cut(job, records, p["lastNews"], chunk=p["chunk"], chunks=p["chunks"], left=left, secs=secs or None, crops=tried(job, t["crf"]))
         auto = safe(job, job / "auto.log")
         last = tail(auto).splitlines()
         if failed and not run:
             self.alert(job, explain(failed), auto, "bad")
-        elif (records and records[0]["tool"] == "auto" and records[0].get("code") is None and not records[0].get("stopped")
+        elif (not t["cut"] and records and records[0]["tool"] == "auto" and records[0].get("code") is None and not records[0].get("stopped")
               and not run and not records[0].get("unknown") and last and not re.search("DONE|PAUSE", last[-1])):
             # Exit codes are lost when the app was closed, but the log says how far it got.
             self.alert(job, "El flux automàtic s’ha tallat a mitges. Torna’l a llançar: continua on era.", auto, "warn")
         elif last and "PAUSE: CRF" in last[-1] and not encoded and not t["cropsSeen"]:
             self.alert(job, "Mira els crops abans de confirmar el CRF.", auto)
-        p = news(job, job)
         if p.get("error"):
             self.alert(job, "Ha fallat l’encode.", job / "encode.log", "bad")
             p = {}
@@ -356,9 +444,6 @@ class Reader:
             stage = self.active[-1]["stage"]
             if stage in ("encode", "verify", "calibrate") or stage == "crops" and encoded:  # the crops of the samples come before
                 t["step"] = stage
-        elif p and not encoded:
-            self.interrupted(job, job, p)
-            t["cut"] = {k: p[k] for k in ("chunk", "chunks")} if p.get("chunk") and p["chunks"] else None
         return t
 
     def total(self, job, cfg):
@@ -368,10 +453,11 @@ class Reader:
         except (Error, OSError, KeyError, TypeError):
             return None
 
-    def interrupted(self, job, path, p):
-        chunk = f" al chunk {p['chunk']} de {p['chunks']}" if p.get("chunk") and p["chunks"] else ""
-        prefix = "" if job == path else f"{path.name}: "
-        self.alert(job, f"{prefix}{'e' if prefix else 'E'}ncode interromput{chunk}.", path / "encode.log")
+    @staticmethod
+    def cut(job, records, at, hand=False, **fields):
+        """An encode that began and neither ended nor failed. `at` = its last sign of life, `hand` = somebody stopped it."""
+        hand = hand or any(r.get("stopped") and r["tool"] in ENCODES and (mtime(job / "lab_runs" / (r["id"] + ".json")) or 0) >= at for r in records)
+        return dict(dict(ep=None, chunk=None, chunks=None, left=None, secs=None, missing=None), at=at, hand=hand, **fields)
 
     def live(self, job, run, p, **fields):
         tool = run.get("tool", "encode")
@@ -387,6 +473,12 @@ class Reader:
             steps = re.findall(r"\] (calibrate|encode|verify|crops) ", tail(safe(job, job / "auto.log")))
             if steps:
                 active["stage"] = steps[-1]
+        if tool == "chain" and lines and "] Dolby Vision rehearsal: " in lines[-1]:
+            active["stage"], p = "rehearse", {}  # an encode that was cut may have left its progress there
+            seen = read(job / "dv_rehearsal" / "read.json", {}) if "reading" in lines[-1] else {}
+            if seen.get("pct"):
+                active["pct"], spent = seen["pct"], time.time() - seen["start"]
+                active["eta"] = spent * (1 / seen["pct"] - 1) if spent > 10 else None
         active.update({k: v for k, v in p.items() if k in active})
         if lines and (mtime(log) or 0) > (active["lastNews"] or 0):
             active.update(lastNews=mtime(log), lastLine=lines[-1][-200:])
@@ -395,7 +487,7 @@ class Reader:
         active["stale"] = news is None or time.time() - news > (90 if active["stage"] == "encode" else 1800)
         self.active.append(active)
 
-    def series(self, job, cfg, t, run):
+    def series(self, job, cfg, t, run, records):
         log = safe(job, job / "series.log")
         lines = tail(log).splitlines()
         last = lines[-1].split("] ", 1)[-1] if lines else ""
@@ -408,15 +500,15 @@ class Reader:
         if failure:
             self.alert(job, f"{failure[1]}: ha fallat el procés de la sèrie.", log, "bad")
         if t["stopPending"]:
-            msg = "S’aturarà en acabar l’episodi." if running else "Treu el fitxer STOP per reprendre la sèrie."
+            msg = "S’aturarà en acabar l’episodi." if running else f"Esborra el fitxer STOP de {Path('jobs', job.name)} per reprendre la sèrie."
             self.alert(job, msg, log)
         rows = {r["ep"]: r for r in self.load(job, job / "series_summary.json", [])}
         paths = {d.name: d for d in children(safe(job, job / "episodes")) if d.is_dir()}
         names = paths.keys() | rows.keys()
         if failure:
             names.add(failure[1])
-        current = {}
-        missing, low, bad, unseen, unmeasured, loss = [], [], [], [], [], []
+        current, halves = {}, []
+        missing, low, bad, unseen, unmeasured, loss, odd, gone, rest = [], [], [], [], [], [], [], [], []
         approved = self.runs.seen_episodes(job)
         for name in sorted(names, key=natural):
             path, row = paths.get(name), rows.get(name, {})
@@ -427,15 +519,15 @@ class Reader:
             if path:
                 data = self.load(job, path / "job.json", {})
                 size = self.size("sortida", data.get("output") or row.get("output"))
-                if size is not None:
+                if size:
                     item["size"] = size
                 quality = self.quality(job, path, t, name)
                 for key in ("align", "sky", "cropsDone", "cropsBad", "vmaf"):
                     item[key] = quality[key]
                 ranking = path / "crops/crops.txt"
                 item["cropsSeen"] = bool(item["cropsDone"] and name in approved and digest(ranking) == approved[name])
-                if quality["align"] == "ok":
-                    item["state"] = "done"
+                item["state"] = "done" if quality["align"] == "ok" else "pending"  # a row of the summary is no proof of what is there now
+                away = item["state"] == "done" and absent(data.get("output") or row.get("output"))
                 if "bad" in (quality["align"], quality["dv"]):
                     item["state"] = "bad"
                     bad.append(name)
@@ -446,11 +538,15 @@ class Reader:
                     item["state"] = "running"
                     if p:
                         current, ep, stage, running = p, name, "encode", True
-                elif p and not row:
-                    self.interrupted(job, path, p)
+                elif p and (away or not row):
+                    halves.append((p["lastNews"], name))
             if failure and name == failure[1] and item["state"] != "bad":
                 item["state"] = "failed"
             if item["state"] == "done":
+                if path and away:
+                    gone.append(name)
+                if path and quality["doubts"]:
+                    odd.append(name)
                 if item["vmaf"] and item["vmaf"]["hmean"] < t["target"]:
                     item["state"] = "low"
                     low.append(name)
@@ -462,27 +558,40 @@ class Reader:
                     loss.append(name)
                 elif not item["cropsSeen"]:
                     unseen.append(name)
+            if item["state"] in ("pending", "running", "failed"):
+                rest.append(name)
             t["episodes"].append(item)
         done = sum(e["state"] in ("done", "low") for e in t["episodes"])
         if running or run:
-            hours = [r["hours"] for r in rows.values() if (r.get("hours") or 0) >= .05]
             line = {}
             if running:  # its episodes, not something that runs for the whole of it
                 line = dict(lastNews=mtime(log), lastLine=last or None, done=done, expected=t["expected"])
-                if hours and t["expected"] is not None:
-                    line["etaAll"] = statistics.mean(hours) * 3600 * max(0, t["expected"] - done)
+                if pace(rows.values()) and t["expected"] is not None:
+                    line["etaAll"] = pace(rows.values()) * max(0, t["expected"] - done)
             self.live(job, run, current, tool=run.get("tool", "series"), stage=stage or run.get("tool", "series"),
                       ep=ep, waiting=waiting, **line)
         reasons = []
-        for label, episodes in (("Verificació fallida", bad), ("Hi has vist pèrdua", loss), ("Per sota de l’objectiu", low),
+        named = lambda label, episodes: f"{label}: " + (", ".join(episodes) if len(episodes) < 7 else f"{len(episodes)} episodis") + "."
+        for label, episodes in (("Verificació fallida", bad), ("Hi has vist pèrdua", loss), ("El vídeo no fa la llargada de la font o no comença igual", odd), ("Per sota de l’objectiu", low),
                                 ("Sense VMAF sencer", unmeasured), ("Falten els crops", missing), ("Cal mirar els crops", unseen)):
             if episodes:
-                reasons.append(f"{label}: " + (", ".join(episodes) if len(episodes) < 7 else f"{len(episodes)} episodis") + ".")
+                reasons.append(named(label, episodes))
                 self.alert(job, reasons[-1], log, "bad" if episodes is bad or episodes is loss else "warn")
-        complete = t["expected"] is not None and done >= t["expected"]
+        enough = t["expected"] is not None and done >= t["expected"]
+        complete = enough and not rest  # one more than expected counts too
         t["step"] = ("crops" if missing or unseen or loss else "done") if complete else "encode"
+        began = steps[-1][0] if steps and steps[-1][0] not in rows else None
+        at, half = max([*halves, (mtime(log) or 0, began)], key=lambda half: half[0])
+        if at and t["episodes"] and not (running or complete or any(e["state"] in ("failed", "bad") for e in t["episodes"])):
+            left = max(len(rest), t["expected"] - done) if t["expected"] else None
+            t["cut"] = self.cut(job, records, at, "STOP file found" in last, ep=half or began, missing=left, crops=tried(job, t["crf"]),
+                                secs=left and pace(rows.values()) and left * pace(rows.values()))
         if bad or loss:
             t["verdict"] = dict(state="reject", reasons=reasons)
+        elif enough and rest:
+            t["verdict"] = dict(state="pending", reasons=[named("Encara no estan acabats", rest), *reasons])
+        elif gone:
+            t["verdict"] = dict(state="pending", reasons=[named("El fitxer final ja no és a sortida", gone) + " Si l’has mogut tu, no cal que facis res.", *reasons])
         elif complete or reasons:
             t["verdict"] = dict(state="review", reasons=reasons) if reasons else dict(
                 state="publish", reasons=["Tots els episodis alineats, amb la qualitat al nivell i els crops mirats."])
@@ -493,6 +602,9 @@ class Reader:
 
     def crop_items(self, job, ranking=None):
         ranking = safe(job, ranking or job / "crops/crops.txt")
+        return self.unchanged(ranking, lambda: self.read_crops(ranking), ranking.parent)
+
+    def read_crops(self, ranking):
         items = []
         for line in tail(ranking).splitlines():
             match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s+(\S+)\s+([^/\\:\s]+\.png)\s*", line)

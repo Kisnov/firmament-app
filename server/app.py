@@ -1,4 +1,5 @@
 import codecs
+import errno
 import hashlib
 import json
 import os
@@ -9,8 +10,8 @@ import threading
 import time
 import traceback
 
-from . import scenes, serie, sources
-from .base import Error, digest, ident, read, require, safe, write
+from . import play, release, scenes, serie, sources, weight
+from .base import Error, digest, ident, read, require, restore, safe, write
 from .nas import Nas
 from .queue import Queue
 from .reader import Reader, length, work
@@ -56,18 +57,31 @@ class App:
         self.writes = threading.Lock()
         self.until = 0
         self.history = safe(state, state / "history.json")
-        self.saved = read(self.history, {})
+        self.saved = restore(self.history, {}, "l’historial de títols", self.runs.lost)
+        self.left = safe(state, state / "left.json")  # the encodes cut half way that the person leaves as they are
+        self.leaves = restore(self.left, {}, "els avisos deixats", self.runs.lost)
 
     def start(self):
         """What goes on by itself. False if another server already keeps this workspace: two would write over each other's queue."""
-        self.state.mkdir(parents=True, exist_ok=True)
-        self.keeper = (self.state / "keeper.lock").open("a+b")
-        self.keeper.seek(0)
-        try:
-            lock(self.keeper)
-        except OSError:
-            self.keeper.close()
-            return False
+        jobs = safe(self.root, self.root / "jobs")
+        # In the workspace too: the installed app and the one run from the code keep their state in different folders.
+        self.keepers = []
+        for folder in (self.state, jobs):
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                self.keepers.append(file := (folder / "keeper.lock").open("a+b"))
+            except OSError as exc:
+                self.release()
+                raise Error(409, f"No es pot escriure a {folder}: {exc.strerror}.") from None
+            file.seek(0)
+            try:
+                lock(file)
+            except OSError as exc:
+                if exc.errno in (errno.ENOLCK, errno.EOPNOTSUPP):  # a share without locks: nobody can tell
+                    print(f"No locks in {folder}: keep only one Firmament open there", flush=True)
+                    continue
+                self.release()
+                return False
 
         def keep(part):
             while True:
@@ -81,6 +95,10 @@ class App:
         for part in (self.queue, self.nas):
             threading.Thread(target=keep, args=(part,), daemon=True).start()
         return True
+
+    def release(self):
+        for file in self.keepers:
+            file.close()
 
     def fresh(self):
         with self.lock:
@@ -111,12 +129,15 @@ class App:
                     continue
             saved = {**self.saved, **{k: t for k, t in live.items() if t["kind"] != "other"}}
             if saved != self.saved:
-                write(self.history, saved)
-                self.saved = saved
+                try:
+                    write(self.history, saved)
+                    self.saved = saved
+                except (Error, OSError):  # a full disk: it is now when the page has to work
+                    result["alerts"].append(dict(titleId=None, level="warn", text="No s’ha pogut desar l’historial de títols. Mira si queda espai al disc."))
             gone = set()
             for key, title in saved.items():
                 if key not in live:
-                    old = dict(title, gone=True, cropsDone=False, cropsSeen=False)
+                    old = dict(title, gone=True, cropsDone=False, cropsSeen=False, cut=None)  # nothing to go on with
                     if "episodes" in title:
                         old["episodes"] = [dict(e, cropsDone=False) for e in title["episodes"]]
                     result["titles"].append(old)
@@ -124,8 +145,11 @@ class App:
             self.sky.finish(gone)
             with self.sky.lock:
                 result["alerts"].extend(self.sky.errors.values())
+                result["alerts"].extend([*self.runs.lost, *self.nas.lost, *self.sky.lost])
                 result["sky"] = dict(ready=len(self.sky.entries), total=len(self.sky.pending)-len(self.sky.errors))
-            result["titles"] = [dict(t, nas=self.nas.about(t)) for t in result["titles"]]  # not part of the saved history
+            left = self.leaves
+            result["titles"] = [dict(t, nas=self.nas.about(t), cut=t.get("cut") and dict(t["cut"], leave=left.get(t["id"]) == t["cut"]["at"]))
+                                for t in result["titles"]]  # not part of the saved history
             for title in result["titles"]:
                 if title["nas"] and title["nas"]["state"] == "failed":
                     result["alerts"].append(dict(titleId=title["id"], level="bad", text="No ha sortit cap al NAS. " + title["nas"]["reason"]))
@@ -140,6 +164,20 @@ class App:
             self.until = time.monotonic() + 1
             return result
 
+    def leave(self, key, body):
+        """Not to be told again of this cut. Another one, later, is news."""
+        require(body.keys() == {"leave"} and type(body["leave"]) is bool)
+        cut = next(t["cut"] for t in self.fresh()["titles"] if t["id"] == key)
+        require(cut, "Aquest encode ja no està a mitges.", 409)
+        left = dict(self.leaves)
+        if body["leave"]:
+            left[key] = cut["at"]
+        else:
+            left.pop(key, None)
+        write(self.left, left)
+        self.leaves = left
+        return body
+
     def ahead(self, item):
         """A waiting run with how long its film is and, when its samples tell, how long the encode will take."""
         job = self.jobs.get(item["titleId"])
@@ -152,10 +190,18 @@ class App:
             raise Error(404, "No s’ha trobat la carpeta del títol.")
         return safe(self.root, self.jobs[key])
 
+    def whole(self, key):
+        """The folder of a title, and what is known of it now."""
+        job = self.job(key)
+        return job, next(t for t in self.fresh()["titles"] if t["id"] == ident(job))
+
     def get(self, route, query):
         match route:
             case ["audio", *rest]:
                 from .audio import get
+                return get(self, rest, query)
+            case ["tracks", *rest]:
+                from .tracks import get
                 return get(self, rest, query)
             case ["snapshot"]:
                 return self.snapshot()
@@ -172,23 +218,32 @@ class App:
                     info = self.reader.detail(job)
                     config = info["config"]
                     source = Path(config["source_dir"]) / config["sample"] if "sample" in config else config.get("source")
-                    return dict(info, proposed=self.nas.origin(source), length=length(config))
+                # Out of the lock: the first look at the files of a long series takes a while.
+                return dict(info, description=release.about(job, info["title"]), proposed=self.nas.origin(source), length=length(config), weight=weight.of(self.root, job, info))
+            case ["titles", key, "description"]:
+                return release.get(*self.whole(key), "new" in query)
             case ["titles", key, "film"]:
                 return scenes.film(self.root, self.job(key), query.get("ep", [None])[0])
             case ["titles", key, "frame"]:
                 return scenes.frame(self.root, self.job(key), query.get("ep", [None])[0], number(query, "n", 0))
+            case ["titles", key, "play", *rest]:
+                return play.get(self.root, self.job(key), rest, {k: v[0] for k, v in query.items()})
             case ["titles", key, "episodes"]:
                 return serie.episodes(self.root, self.job(key))
+            case ["titles", key, "poster"]:
+                return scenes.poster(self.root, self.state, self.job(key), query.get("ep", [None])[0])
             case ["sky"]:
                 self.snapshot()
                 with self.sky.lock:
                     return dict(entries=[v["entry"] for v in self.sky.entries.values()])
             case ["sky", key, "worst"]:
-                self.snapshot()
+                if key not in self.sky.entries:
+                    self.snapshot()
                 return self.sky.worst(key, number(query, "n", 40), self.reader)
             case ["logs" | "files" as kind, key]:
-                self.snapshot()
                 registry = self.reader.logs if kind == "logs" else self.reader.files
+                if key not in registry:
+                    self.snapshot()
                 if key in registry:
                     path = safe(self.root / "jobs", registry[key])
                     if kind == "logs" and path.suffix.lower() in (".log", ".txt"):
@@ -205,6 +260,9 @@ class App:
                 match route:
                     case ["audio", *rest]:
                         from .audio import post
+                        return post(self, rest, body)
+                    case ["tracks", *rest]:
+                        from .tracks import post
                         return post(self, rest, body)
                     case ["titles"] | ["series"] | ["titles", _, "decisions"]:
                         with self.runs.guard(), self.lock:
@@ -241,6 +299,10 @@ class App:
                         return {"id": ident(new)}
                     case ["titles", key, "queue"]:
                         return self.queue.add(self.job(key), body)
+                    case ["titles", key, "leave"]:
+                        return self.leave(ident(self.job(key)), body)
+                    case ["titles", key, "description"]:
+                        return release.post(*self.whole(key), body)
                     case ["titles", key, "send"]:
                         return self.nas.send(next(t for t in self.fresh()["titles"] if t["id"] == ident(self.job(key))), body)
                     case ["queue", "pause"]:

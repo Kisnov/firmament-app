@@ -23,6 +23,12 @@ def astream(path, idx):
     return probe(path, "-select_streams", str(idx), "-show_streams", "-show_format")
 
 
+def origin(path, idx, padding):
+    """Where the first decoded sample is. ffmpeg 6 also decodes the 256 samples that the encoder puts before the sound."""
+    t = float(probe(path, "-select_streams", str(idx), "-read_intervals", "%+#1", "-show_entries", "frame=pts_time")["frames"][0]["pts_time"])
+    return -padding / SR if padding and abs(t + padding / SR) < 0.001 else t
+
+
 def first_pts(path, idx):
     d = probe(path, "-select_streams", str(idx), "-read_intervals", "%+#1", "-show_entries", "packet=pts_time")
     return float(d["packets"][0]["pts_time"])
@@ -59,7 +65,8 @@ cmd, new = [FFMPEG, "-hide_banner", "-v", "error", "-copyts", "-y", "-i", src], 
 for tid in a.tids:
     st = sts[tid]
     log(f"Track {tid}: {st['codec_name']} {st.get('profile', '')} {st['channels']}ch -> E-AC-3 {a.bitrate}", LOG)
-    if not os.path.exists(outs[tid]):
+    wanted = float(a.bitrate.lower().rstrip("k")) * (1000 if a.bitrate.lower().endswith("k") else 1)
+    if not os.path.exists(outs[tid]) or int(astream(outs[tid], 0)["streams"][0].get("bit_rate") or 0) != wanted:
         cmd += ["-map", f"0:{tid}", "-map_metadata", "-1", "-map_chapters", "-1", "-c:a", "eac3", "-b:a", a.bitrate,
                 outs[tid] + ".tmp.mka"]
         new.append(tid)
@@ -79,6 +86,9 @@ for tid in a.tids:
     dur_out = float(o["format"]["duration"])
     xs, xo = np.fromfile(raws[tid], dtype=np.float32), pcm(out, 0)
     os.remove(raws[tid])
+    pad = int(so.get("initial_padding") or 0)
+    early = round((origin(src, tid, 0) - origin(out, 0, pad)) * SR)   # samples that xo has before xs begins
+    xo = xo[early:] if 0 < early <= pad else xo
     lags = []
     for p in (0.1, 0.5, 0.9):
         i = int(len(xs) * p); w = slice(i, i + int(WIN * SR))
@@ -86,7 +96,7 @@ for tid in a.tids:
         lags.append(dict(t=round(i / SR, 1), lag=lg, corr=round(float(corr), 4)))
     # The E-AC-3 encoder primes 256 samples: its first packet sits at -5.333 ms (CodecDelay, which mkvmerge keeps).
     # Decoders drop those samples, so the first pts may be early by that much; the lag test proves the real sync.
-    delay = int((so.get("initial_padding") or 0)) / SR
+    delay = pad / SR
     ok = (so["channels"] == st["channels"] and abs(p_src - p_out) < 0.001 + max(delay, 256 / SR)
           and abs(dur_src - dur_out) < 1536 / SR and all(x["lag"] == 0 and x["corr"] > 0.95 for x in lags))
     size_src = int((st.get("tags") or {}).get("NUMBER_OF_BYTES", 0)) or None

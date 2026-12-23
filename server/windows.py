@@ -5,8 +5,11 @@ import msvcrt
 import os
 from pathlib import Path
 import subprocess
+import threading
+import time
 
 kernel = C.WinDLL("kernel32", use_last_error=True)
+kernel.GetTickCount64.restype = C.c_ulonglong
 kernel.OpenProcess.restype = kernel.CreateJobObjectW.restype = kernel.OpenJobObjectW.restype = C.c_void_p
 HANDLE = C.c_void_p
 
@@ -35,7 +38,8 @@ def process(record, stop=False):
     """Query and, if requested, stop the same process tree via pinned handles."""
     handle = HANDLE(kernel.OpenProcess(0x1000, False, record["pid"]))
     if not handle:
-        return False if C.get_last_error() == 87 else None
+        # A service that lets nobody look may have got the number of a run from before the PC was last started.
+        return False if C.get_last_error() == 87 or record["start"] < time.time() - kernel.GetTickCount64() / 1000 - 60 else None
     try:
         code = C.c_ulong()
         if not kernel.GetExitCodeProcess(handle, C.byref(code)):
@@ -128,14 +132,23 @@ def writing(path):
         raise
 
 
+def move_new(source, target):
+    """Give a finished file its name. FileExistsError if somebody has it: MoveFile never writes over a file."""
+    os.rename(source, target)
+
+
 def recycle(path):
-    """To the Recycle Bin: nothing in this app deletes for good."""
+    """To the Recycle Bin: nothing in this app deletes for good. False if it is still where it was."""
     class Op(C.Structure):
         _fields_ = [("hwnd", wintypes.HWND), ("func", wintypes.UINT), ("source", wintypes.LPCWSTR), ("target", wintypes.LPCWSTR),
                     ("flags", C.c_ushort), ("aborted", wintypes.BOOL), ("mappings", wintypes.LPVOID), ("title", wintypes.LPCWSTR)]
-    # FO_DELETE; ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI. The list of names ends with a double null.
-    op = Op(func=3, source=str(Path(path).resolve()) + "\0", flags=0x40 | 0x10 | 0x04 | 0x400)
-    return C.windll.shell32.SHFileOperationW(C.byref(op)) == 0 and not op.aborted
+    # FO_DELETE; ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI | WANTNUKEWARNING. The list of names ends with a double null.
+    # The last one: Windows asks before it deletes for good what does not fit in the Bin.
+    op, done = Op(func=3, source=str(Path(path).resolve()) + "\0", flags=0x40 | 0x10 | 0x04 | 0x400 | 0x4000), []
+    ask = threading.Thread(target=lambda: done.append(C.windll.shell32.SHFileOperationW(C.byref(op))), daemon=True)
+    ask.start()
+    ask.join(60)  # nobody there to answer: the folder stays, and the question goes when this process ends
+    return done == [0] and not op.aborted
 
 
 def priority():

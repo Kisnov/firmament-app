@@ -20,11 +20,10 @@ uint hash(uint n){ n=(n^(n>>16))*0x45d9f3bu; n=(n^(n>>16))*0x45d9f3bu; return n^
 float ease(float x){ x=clamp(x,0.,1.); return x*x*x*(x*(x*6.-15.)+10.); }
 vec3 ramp(float v){                           // stellar temperature, linear light
   vec3 c=vec3(.80,.10,.07);
-  c=mix(c,vec3(1.0,.20,.05),smoothstep(70.,82.,v));
-  c=mix(c,vec3(1.0,.46,.13),smoothstep(82.,91.,v));
-  c=mix(c,vec3(1.0,.60,.27),smoothstep(91.,95.,v));
-  if(v>=95.) c=mix(vec3(.88,.93,1.0),vec3(.56,.74,1.0),smoothstep(95.,97.,v));      // the target is a line, not a fade
-  return mix(c,vec3(.26,.44,1.0),smoothstep(97.,99.5,v));
+  c=mix(c,vec3(1.0,.10,.06),smoothstep(70.,82.,v));
+  c=mix(c,vec3(1.0,.36,.07),smoothstep(84.,86.,v));                 // the same steps as heat() in ui.js: 85, 90, 95
+  c=mix(c,vec3(.86,.70,.50),smoothstep(89.,91.,v));
+  return v<95.?c:mix(vec3(.42,.58,1.0),vec3(.27,.43,1.0),smoothstep(95.,99.5,v));      // the target is a line, not a fade, and what passes it is one hue
 }
 void main(){
   float raw=float(aData.x|(aData.y<<8)); bool known=raw<65535.;
@@ -42,7 +41,7 @@ void main(){
   bool pick=abs(fr-uPick.x)<.5, scene=uPick.y>=0.;
   if(pick) size=max(size,9.*uLod.y);
   gl_PointSize=size;
-  float e=min(1.,px/size)*uLook.y*(.55+.6*detail+2.2*bad)*uLod.x*uLook.z*uLook.w;
+  float e=min(1.,px/size)*uLook.y*(.20+.24*detail+3.*bad*bad+1.8*step(v,90.)*bad)*uLod.x*uLook.z*uLook.w;
   // every turn holds as many frames as the next: the short inner ones would burn to white. A few stars shine more, only so they can be told apart
   float lum=float((h>>9)&1023u)/1023.; e*=mix(clamp((${f(CEL.r0)}+t)/uLod.z,.3,1.)*(.75+1.6*pow(lum,9.)),1.,m);
   if(scene) e*=fr>=uPick.y&&fr<=uPick.z?1.5:.13;

@@ -104,6 +104,36 @@ def _language(props):
     return TWO.get(code) or next((k for k, v in BIBLIO.items() if v == code), code)
 
 
+def _weights(tracks, seconds, size):
+    """Fills `bytes` of every track: what the muxer counted, else its bit rate by its length (`rough`), else None."""
+    if sum(t["bytes"] or 0 for t in tracks) > 1.05 * size:  # counted for another file, and copied into this one (a little more is only compression)
+        for t in tracks:
+            t["bytes"] = None
+    for t in tracks:
+        rate = t.pop("rate")
+        if t["bytes"] is None and rate and seconds:
+            t.update(bytes=round(rate / 8 * seconds), rough=True)
+    video = [t for t in tracks if t["type"] == "video"]
+    if len(video) == 1 and video[0]["bytes"] is None and all(t["bytes"] is not None for t in tracks if t["type"] == "audio"):
+        left = size - sum(t["bytes"] or 0 for t in tracks)  # subtitles weigh next to nothing
+        video[0].update(bytes=left if left > 0 else None, rough=True)
+
+
+def mark(path):
+    """{encoder, crf} that x264 or x265 wrote in the first frame, or None. A clue: it can be taken out, and some discs carry it too."""
+    try:
+        head = subprocess.run([Path(FFPROBE).with_name("ffmpeg" + Path(FFPROBE).suffix), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:v:0",
+                               "-map_metadata", "-1", "-map_chapters", "-1", "-c", "copy", "-frames:v", "1", "-f", "matroska", "-"],
+                              capture_output=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(rb"(x26[45]) (?:- core|\(build) ?\d+[ -~]*options: ([ -~]*)", head)
+    if not found:
+        return None
+    crf = re.search(rb"\bcrf=([\d.]+)", found[2]) if b"rc=crf" in found[2] else None
+    return dict(encoder=found[1].decode(), crf=float(crf[1]) if crf else None)
+
+
 def probe(path):
     try:
         mkv = _inspect(MKVMERGE, "-J", str(path))
@@ -118,19 +148,23 @@ def probe(path):
             tags = s.get("tags", {})
             bps = _number(p.get("tag_bps") or tags.get("BPS") or s.get("bit_rate"))
             events = _number(p.get("tag_number_of_frames") or tags.get("NUMBER_OF_FRAMES"))
+            count = _number(p.get("tag_number_of_bytes") or tags.get("NUMBER_OF_BYTES"))
             tracks.append(dict(tid=t["id"], type=t["type"], codec=t["codec"],
+                               bytes=int(count) if count else None, rough=False, rate=_number(s.get("bit_rate")) or (None if count else bps),
                                language=_language(p), old=p.get("language"),
                                name=p.get("track_name"), channels=p.get("audio_channels"),
                                kbps=round(bps / 1000) if bps is not None else None,
                                events=int(events) if t["type"] == "subtitles" and events is not None else None,
                                **{k: p.get(key, p.get("flag_" + key)) for k, (key, _) in FLAGS.items()}))
+        length = _number(info.get("format", {}).get("duration"))
+        _weights(tracks, length, path.stat().st_size)
         transfer = video.get("color_transfer")
         dv = any("DOVI" in item.get("side_data_type", "") for item in video.get("side_data_list", []))
         return dict(tracks=tracks, width=video.get("width"), height=video.get("height"),
                     fps=_number(video.get("avg_frame_rate")) or _number(video.get("r_frame_rate")),
-                    duration=_number(info.get("format", {}).get("duration")),
+                    duration=length, attached=sum(a.get("size", 0) for a in mkv.get("attachments", [])),
                     hdr=dv or (transfer in ("smpte2084", "arib-std-b67") if transfer else None),
-                    dovi=dv, chapters=len(info["chapters"]) if "chapters" in info else None)
+                    dovi=dv, made=mark(path), chapters=len(info["chapters"]) if "chapters" in info else None)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, StopIteration):
         raise Error(422, "No s’han pogut llegir les pistes de la font.") from None
 

@@ -1,6 +1,6 @@
 // Where a star goes. The same formulas live in shaders.js (GPU) and here (picking, labels): change both together.
 export const TARGET = 95;
-export const CEL = { r0: 0.9, lift: 0.34, spread: 1.9, base: 0.5, gap: 0.03, filmTurn: 900, twist: 1.55 };
+export const CEL = { r0: 0.9, lift: 0.34, spread: 1.5, base: 0.34, gap: 0.03, filmTurn: 900, twist: 1.55 };
 export const CARTA = { w: 60, gap: 8, none: .5 };
 
 export function hash(n) {                     // uint32 -> uint32

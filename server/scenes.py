@@ -17,13 +17,18 @@ SHORT = 12  # frames of the shortest part: half a second
 looking = threading.Semaphore(2)  # pictures being read from a film at once
 
 
+def place(job, ep):
+    """(folder, name) of a film, or of one episode of a series."""
+    if ep is None:
+        return job, job.name
+    folder = safe(job, job / "episodes")
+    require(isinstance(ep, str) and folder.is_dir() and ep in {d.name for d in folder.iterdir()})
+    return safe(folder, folder / ep), f"{job.name} {ep}"
+
+
 def finished(root, job, ep):
     """(folder, name, job.json, frames, file) of an encode that can be worked on."""
-    name = job.name
-    if ep is not None:
-        folder = safe(job, job / "episodes")
-        require(isinstance(ep, str) and folder.is_dir() and ep in {d.name for d in folder.iterdir()})
-        job, name = safe(folder, folder / ep), f"{name} {ep}"
+    job, name = place(job, ep)
     config, state = read(safe(job, job / "job.json"), {}), read(safe(job, job / "encode_state.json"), {})
     check = read(safe(job, job / "verify_result.json"), {})
     total = state.get("total_frames")
@@ -77,13 +82,17 @@ def create_trim(root, job, body):
     require(all(a["to"] < b["from"] - 1 for a, b in zip(rows, rows[1:])), "Hi ha trossos que se superposen o es toquen.")
     require(all(r["to"] - r["from"] >= SHORT - 1 for r in rows), "Cada part que es queda ha de durar mig segon o més.")
     require(rows != [{"from": 0, "to": found[3] - 1}], "No has tret res.")
+    stream, _ = video(found[4])
+    rate, mean = _number(stream.get("r_frame_rate")), _number(stream.get("avg_frame_rate"))
+    require(not (rate and mean) or abs(rate / mean - 1) < .005,
+            "Aquest vídeo no té sempre els mateixos frames per segon i el so quedaria fora de lloc: no es pot tallar.", 409)
     return new_title(root, found, "tall", "trim", dict(keep=[[r["from"], r["to"]] for r in rows]))
 
 
 @lru_cache(64)
 def _video(path, mtime):
     data = _inspect(FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                    "stream=start_time,r_frame_rate,color_transfer:chapter=start_time:chapter_tags=title", "-of", "json", path)
+                    "stream=start_time,r_frame_rate,avg_frame_rate,color_transfer:chapter=start_time:chapter_tags=title", "-of", "json", path)
     return data["streams"][0], data.get("chapters", [])
 
 
@@ -103,20 +112,56 @@ def film(root, job, ep):
                                                  for c in chapters if float(c["start_time"]) * fps < total])
 
 
+def tone(stream, span):
+    """The filters that bring HDR10 to the range of a normal screen ("" if it is not HDR10)."""
+    return (f"zscale=t=linear:npl=200,format=gbrpf32le,zscale=p=bt709,tonemap=hable,zscale=t=bt709:m=bt709:r={span},"
+            if stream.get("color_transfer") == "smpte2084" else "")
+
+
 def frame(root, job, ep, n):
     """One picture of a finished encode, as a small JPEG. HDR is brought to the range of a normal screen: it is only to find the place."""
     *_, total, base = finished(root, job, ep)
     require(0 <= n < total, "El vídeo no arriba fins aquí.")
     stream, _ = video(base)
     at = (_number(stream.get("start_time")) or 0) + (n - .5) / _number(stream["r_frame_rate"])
-    tone = "zscale=t=linear:npl=200,format=gbrpf32le,zscale=p=bt709,tonemap=hable,zscale=t=bt709:m=bt709:r=pc," if stream.get("color_transfer") == "smpte2084" else ""
     with looking:
         try:
             return subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-seek_timestamp", "1", "-ss", f"{max(0, at):.4f}", "-i", str(base), "-map", "0:v:0", "-frames:v", "1",
-                                   "-vf", f"scale=960:-2,{tone}format=yuvj420p", "-q:v", "3", "-f", "mjpeg", "-"],
+                                   "-vf", f"scale=960:-2,{tone(stream, 'pc')}format=yuvj420p", "-q:v", "3", "-f", "mjpeg", "-"],
                                   capture_output=True, timeout=60, check=True, creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)).stdout
         except (OSError, subprocess.SubprocessError):
             raise Error(422, "No s’ha pogut llegir aquesta imatge.") from None
+
+
+def poster(root, state, job, ep):
+    """A picture to know a title by: from its encode if it is whole, from its source if not. Kept in `state/posters`."""
+    job, _ = place(job, ep)
+    series = read(safe(job, job / "series.json"), None)
+    config = dict(source=Path(series["source_dir"]) / series["sample"]) if series and series.get("sample") else read(safe(job, job / "job.json"), {})
+    whole = (job / "encode_state.json").is_file() or (job / "verify_result.json").is_file()
+    for folder, name in (("sortida", config.get("output") if whole else None), ("entrada", config.get("source"))):
+        if name and Path(name).is_relative_to(root / folder) and safe(root / folder, Path(name)).is_file():
+            file = Path(name)
+            break
+    else:
+        raise Error(404, "Aquest títol no té cap vídeo per ensenyar.")
+    seen = file.stat()
+    kept = safe(state, state / "posters" / f"{ident(file)}-{seen.st_mtime_ns}-{seen.st_size}.jpg")
+    if kept.is_file():
+        return kept.read_bytes()
+    stream, _ = video(file)
+    with looking:
+        try:
+            length = _number(_inspect(FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(file))["format"]["duration"])
+            # the most usual of a few key frames: neither a fade nor a black one
+            data = subprocess.run([FFMPEG, "-v", "error", "-nostdin", "-skip_frame", "nokey", "-ss", f"{length * .3:.2f}", "-i", str(file), "-map", "0:v:0", "-frames:v", "1",
+                                   "-vf", f"thumbnail=8,scale=720:-2,{tone(stream, 'pc')}format=yuvj420p", "-q:v", "4", "-f", "mjpeg", "-"],
+                                  capture_output=True, timeout=90, check=True, creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)).stdout
+        except (OSError, subprocess.SubprocessError, ValueError, LookupError):
+            data = b""
+    require(data, "No s’ha pogut llegir cap imatge d’aquest vídeo.", 422)
+    write(kept, data)
+    return data
 
 
 def about(config, root, key="patch"):

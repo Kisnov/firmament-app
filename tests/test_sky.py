@@ -1,7 +1,9 @@
+import hashlib
 import json
+import os
 import struct
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from server.app import App
 from server.base import write, ident
@@ -62,6 +64,18 @@ class SkyTests(unittest.TestCase):
         self.assertNotEqual(first["url"], second["url"])
         write(self.job / "verify_result.json", dict(alignment_bad=1))
         self.assertEqual(self.scan(), [])
+
+    def test_a_restart_does_not_read_the_frames_again(self):
+        entry, = self.scan()
+        for change in (None, "touched"):
+            if change:
+                os.utime(self.path, (10, 10))
+                write(self.job / "vmaf_full.json", dict(frames=10, hmean=95))
+            self.app = App(self.root, self.root / "state", Mock(side_effect=AssertionError))
+            self.addCleanup(self.app.sky.pool.shutdown)
+            with patch("server.sky.convert", side_effect=AssertionError), patch("server.sky.hashlib.sha256", wraps=hashlib.sha256) as sha:
+                self.assertEqual(self.scan(), [entry])
+            self.assertEqual(any(b'"metrics"' in c.args[0] for c in sha.call_args_list), bool(change))
 
     def test_missing_score(self):
         self.frames[0]["metrics"].pop("vmaf")

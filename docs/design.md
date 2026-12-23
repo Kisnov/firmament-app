@@ -28,6 +28,16 @@ numbers, **Segoe UI Variable** for reading. Tabular figures. Sentence case, no a
 Sky full-bleed. One tool sheet docked on a side (bottom sheet on a phone), never floating cards. The sheet follows the
 selection: library -> series -> episode -> frame. The address holds the state, so reload and back work.
 
+## Inici and Cel
+The same titles twice. **Inici** (`#/`) is for doing: what runs, what waits for a person with one button each, and what can be watched, with a
+picture and its quality strip. **Cel** (`#/cel`) is for looking, and says what it means: up to three notes tied to real stars (what a turn
+is, what hangs, the weakest scene with the way to see it) and a legend in words. The notes can be put away.
+A *weak moment* is a scene with a frame under VMAF 90. 95 is the aim for a whole encode; good encodes have hundreds of frames under it, so it says nothing
+about a moment. In the strip and in the time bar what loses more hangs lower, as in the sky, so it is never only colour.
+One scale everywhere (`heat()`, the shader, the legend): 95 or more one blue, 90 cream, 85 orange, less red. The strip is drawn like the sky, a point per
+frame: the upper half is 100 to 90, where almost every frame is, the lower one 90 to 70. A title without a measure says so in words. One episode is traced whole, so that a turn can be followed.
+What runs leads Inici: a spiral whose stars light up as its frames are done.
+
 ## A series that has no star yet
 The sky shows the path its frames will take: a turn per episode, a point per minute, faint gas with the scatter its frames will have, and a
 dashed turn where an episode is missing. Gold is the sample episode (cursor: it is a choice), pink (`#F59AD6`) the episodes whose tracks are not

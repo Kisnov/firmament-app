@@ -23,6 +23,7 @@ def fill(tree, site):
             copy(folder, site / folder.name, ("__pycache__", "tests", "*.pyi", "*.lib", "*.a"))
     for name in ("server", "tools", "web"):
         copy(HOME / name, tree / "app" / name, ("__pycache__",))
+    shutil.copy2(HOME / "LICENSE", tree / "app")
     # Checked by nothing at run time, so file dates do not matter.
     compileall.compile_dir(tree, quiet=2, workers=0, stripdir=tree, invalidation_mode=PycInvalidationMode.UNCHECKED_HASH)
     digest = hashlib.sha256()

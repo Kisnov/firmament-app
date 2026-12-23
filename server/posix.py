@@ -1,4 +1,6 @@
 """What Linux and macOS do their own way: process identity, detached trees, locks, the trash and uncached reads."""
+import ctypes
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -85,6 +87,38 @@ def fresh(path):
 def writing(path):
     """Nobody can tell here whether a file is still open somewhere else: the wait until nothing changes has to do."""
     return False
+
+
+def move_new(source, target):
+    """Give a finished file its name. FileExistsError if somebody has it: rename() alone would write over it."""
+    libc, names = ctypes.CDLL(None, use_errno=True), (os.fsencode(source), os.fsencode(target))
+    try:
+        if sys.platform == "darwin":
+            failed = libc.renamex_np(*names, 4)  # RENAME_EXCL
+        else:
+            failed = libc.renameat2(-100, names[0], -100, names[1], 1)  # AT_FDCWD, RENAME_NOREPLACE
+    except AttributeError:
+        failed = True
+        ctypes.set_errno(errno.ENOSYS)
+    if not failed:
+        return
+    code = ctypes.get_errno()
+    if code not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
+        raise OSError(code, os.strerror(code), str(source), None, str(target))
+    # Some shares know neither that nor links: there the name is taken first, with an empty file of our own.
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        os.close(os.open(target, os.O_CREAT | os.O_EXCL))
+        try:
+            os.rename(source, target)
+        except OSError:
+            os.unlink(target)
+            raise
+    else:
+        os.unlink(source)
 
 
 def recycle(path):

@@ -5,6 +5,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 
 static class Launcher
 {
@@ -15,9 +17,15 @@ static class Launcher
         catch (Exception e)
         {
             Console.Error.WriteLine("No s'ha pogut obrir Firmament: " + e.Message);
-            if (!Console.IsInputRedirected) { Console.Error.WriteLine("Prem Retorn per tancar."); Console.ReadLine(); }
+            Pause();
             return 1;
         }
+    }
+
+    // After a double click the window closes with the program, and the reason with it.
+    static void Pause()
+    {
+        if (!Console.IsInputRedirected) { Console.Error.WriteLine("Prem Retorn per tancar."); Console.ReadLine(); }
     }
 
     static int Run(string[] args)
@@ -39,7 +47,12 @@ static class Launcher
         Environment.SetEnvironmentVariable("PYTHONUTF8", "1");
         Environment.SetEnvironmentVariable("FIRMAMENT_DATA", data);
         Console.CancelKeyPress += delegate(object s, ConsoleCancelEventArgs e) { e.Cancel = true; };  // Python closes, then we do
-        using (Process python = Process.Start(start)) { python.WaitForExit(); return python.ExitCode; }
+        using (Process python = Process.Start(start)) 
+        {
+            python.WaitForExit();
+            if (python.ExitCode != 0 && python.ExitCode != unchecked((int)0xC000013A)) Pause();  // not after Ctrl+C
+            return python.ExitCode;
+        }
     }
 
     static string Version()
@@ -51,17 +64,43 @@ static class Launcher
     {
         Console.WriteLine("Preparant Firmament. Només passa el primer cop.");
         Directory.CreateDirectory(versions);
+        foreach (string old in Directory.GetDirectories(versions, "*.part"))
+        {
+            Match name = Regex.Match(Path.GetFileName(old), @"^[0-9a-f]{16}(?:\.(\d+))?\.part$");  // left by a start that was cut
+            int id;
+            if (name.Success && !(int.TryParse(name.Groups[1].Value, out id) && Alive(id))) Remove(old);
+        }
         string part = home + "." + Process.GetCurrentProcess().Id + ".part";
         using (var zip = new ZipArchive(Assembly.GetExecutingAssembly().GetManifestResourceStream("payload"))) zip.ExtractToDirectory(part);
-        try { Directory.Move(part, home); }
-        catch (IOException) { if (!Directory.Exists(home)) throw; Directory.Delete(part, true); }  // another start got there first
+        for (int tries = 0; ; tries++)
+        {
+            try { Directory.Move(part, home); break; }
+            catch (Exception e)
+            {
+                if (!(e is IOException || e is UnauthorizedAccessException)) throw;
+                if (Directory.Exists(home)) { Remove(part); break; }  // another start got there first
+                if (tries == 40) throw;
+                Thread.Sleep(250);  // an antivirus may still be reading what was just written
+            }
+        }
         foreach (string old in Directory.GetDirectories(versions))
         {
-            if (old == home || old.EndsWith(".part")) continue;
+            // Only what has the name of a version: nothing else in that folder is ours to remove.
+            if (old == home || !Regex.IsMatch(Path.GetFileName(old), "^[0-9a-f]{16}$")) continue;
             // A folder with a program running cannot be renamed: an encode started by an old version keeps its files.
-            try { Directory.Move(old, old + ".part"); Directory.Delete(old + ".part", true); }
-            catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try { Directory.Move(old, old + ".part"); } catch (IOException) { continue; } catch (UnauthorizedAccessException) { continue; }
+            Remove(old + ".part");
         }
+    }
+
+    static void Remove(string folder)
+    {
+        try { Directory.Delete(folder, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    static bool Alive(int pid)
+    {
+        try { using (Process.GetProcessById(pid)) return true; } catch (ArgumentException) { return false; }
     }
 
     static string Quote(string[] args)
@@ -69,8 +108,8 @@ static class Launcher
         var line = new StringBuilder();
         foreach (string a in args)
         {
-            string b = System.Text.RegularExpressions.Regex.Replace(a, @"(\\*)""", @"$1$1\""");
-            line.Append(" \"").Append(System.Text.RegularExpressions.Regex.Replace(b, @"(\\+)$", "$1$1")).Append('"');
+            string b = Regex.Replace(a, @"(\\*)""", @"$1$1\""");
+            line.Append(" \"").Append(Regex.Replace(b, @"(\\+)$", "$1$1")).Append('"');
         }
         return line.ToString();
     }

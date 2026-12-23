@@ -1,5 +1,6 @@
 """Supervised launches, approvals and what may run now."""
 from contextlib import contextmanager
+from importlib import import_module
 import os
 from pathlib import Path
 import re
@@ -9,11 +10,14 @@ import threading
 import time
 import uuid
 
+from tools import programs
+
 from . import scenes, serie
-from .base import Busy, Error, digest, hdr4k, read, require, safe, toolbox, write
+from .base import Busy, Error, digest, hdr4k, read, require, restore, safe, toolbox, write
 from .system import in_job, launch, lock, process, unlock
 from .sources import probe, uhd_hdr, validate_mux
 
+WORKSHOPS = dict(audio="audio_sync", tracks="tracks")  # those with a worker of their own, and the folder where it says how it goes
 FIXED = 3  # samples of calibrate.py when it does not choose them itself (no scenes.json)
 
 
@@ -59,12 +63,22 @@ def check_tree(folder):
             require(not (path.is_symlink() or path.is_junction()), "Hi ha un enllaç dins la carpeta.")
 
 
-def needs_short_verify(source):
-    return uhd_hdr(probe(source))
+def free(output):
+    """What an old encode.py left half written when its mux was cut looks like this too. The app does not touch it: it could be a good file."""
+    require(not output.exists(), f"A sortida ja hi ha «{output.name}» i no se sap que sigui un encode acabat d’aquest títol. Si és un fitxer a mitges "
+            "d’un encode tallat, treu-lo d’allà i torna-ho a llançar: els trossos ja fets es conserven.", 409)
+
+
+def check_dolby(root, cfg, meta):
+    """encode.py needs dovi_tool at the end, after hours. A workspace with its own tools knows where it has its own."""
+    if (meta.get("dovi") and not cfg["profile"].startswith("av1") and cfg.get("dolby_vision", True)
+            and toolbox(root) != safe(root, root / "tools")):
+        require(programs.find("dovi_tool"), "La font té Dolby Vision i falta el programa dovi_tool. Baixa’l de "
+                f"github.com/quietvoid/dovi_tool/releases i posa’l a {programs.OWN or 'una carpeta del PATH'}.", 409)
 
 
 def check_series(root, job, data):
-    require(not (job / "STOP").exists(), "Treu el fitxer STOP abans de reprendre la sèrie.", 409)
+    require(not (job / "STOP").exists(), f"Esborra el fitxer STOP de {Path('jobs', job.name)} abans de reprendre la sèrie.", 409)
     for override in [{}, *data.get("overrides", {}).values()]:
         cfg = {**data["job"], **override.get("job", {})}
         require(cfg.get("crf") == data["job"]["crf"])
@@ -75,9 +89,14 @@ def check_series(root, job, data):
     full = data.get("full_vmaf", True)
     episodes = serie.plan(root, job, data)
     for ep, path, dest in episodes:
-        require(not dest.exists() or (job / "episodes" / ep / "encode_state.json").is_file(), "La sortida ja existeix.", 409)
+        finished = (job / "episodes" / ep / "encode_state.json").is_file() and dest.is_file()  # as series.py says it
+        if not finished:
+            free(dest)
+        meta = probe(path) if full or not finished else {}
         if full:
-            require(not needs_short_verify(path), "Desactiva full_vmaf per a la sèrie 4K HDR.", 409)
+            require(not uhd_hdr(meta), "A series.json, posa full_vmaf a false: una sèrie 4K HDR no es mesura sencera.", 409)
+        if not finished:
+            check_dolby(root, data["job"], meta)
     if "sample" in data:  # decided in the form: series.py would find out at that episode, days later
         require(serie.agrees(data, [path for _, path, _ in episodes]),
                 "Les pistes d’algun episodi ja no són les que vas decidir. Repassa les decisions.", 409)
@@ -94,7 +113,10 @@ class Runs:
         self.children = {}
         self.in_job = in_job()
         self.lock = threading.Lock()
+        self.marks = threading.Lock()
         self.approvals = safe(self.state, self.state / "approvals.json")
+        self.lost = []  # alerts about state files that could not be read
+        self.answers()
 
     @contextmanager
     def guard(self):
@@ -106,12 +128,26 @@ class Runs:
                 raise Busy("Hi ha una altra operació en curs.")
             yield
 
+    def answers(self):
+        """What the person said of each title. Damaged = nothing is approved."""
+        return restore(self.approvals, {}, "el fitxer de les teves aprovacions", self.lost)
+
+    def mark(self, path, **fields):
+        """How a run ended, in its record. If it cannot be written now, the next look tries again."""
+        with self.marks:
+            try:
+                write(path, dict(read(path), **fields))
+            except (Error, OSError):
+                pass
+
     def records(self, job):
         folder = safe(job, job / "lab_runs")
         records = []
         for path in folder.glob("*.json"):
-            r = read(safe(job, path))
-            require(isinstance(r, dict) and r.get("id") == path.stem, "Registre d’execució malmès.", 409)
+            # Written before and after the launch and never again until the end: a damaged one is from before a power cut.
+            r = restore(safe(job, path), {}, f"el registre d’una execució de {job.name}", self.lost)
+            if r.get("id") != path.stem:
+                continue
             child = self.children.get(r["id"])
             alive = False
             if r.get("code") is None:
@@ -120,9 +156,13 @@ class Runs:
                     alive = code is None
                     if not alive:
                         r["code"] = code
-                        write(path, r)
+                        self.mark(path, code=code)
+                elif r.get("gone"):
+                    pass
                 elif type(r.get("pid")) is int and r["pid"] > 0 and isinstance(r.get("start"), (int, float)):
                     alive = process(r)
+                    if alive is False:  # said once: Windows may give its number to another program later
+                        self.mark(path, gone=True)
                 else:  # the server died while starting it: unsure for a minute, not for ever
                     alive = None if time.time() - (r.get("start") or 0) < 60 else False
             owner = read(safe(self.state, self.state / "owners" / path.name))
@@ -147,7 +187,7 @@ class Runs:
                 raise Busy(f"Hi ha feina en curs a {job.name}.")
 
     def evidence(self, job, final=False):
-        item = read(self.approvals, {}).get(str(job), {}).get("final" if final else "samples")
+        item = self.answers().get(str(job), {}).get("final" if final else "samples")
         if not item:
             return False
         path, _, cfg = config(job)
@@ -173,15 +213,15 @@ class Runs:
         return want <= done if want else len(done) >= FIXED and {r["minute"] for r in rows} <= done
 
     def seen_episodes(self, job):
-        return read(self.approvals, {}).get(str(job), {}).get("episodes", {})
+        return self.answers().get(str(job), {}).get("episodes", {})
 
     def rejected(self, job):
         """Hashes of the rankings where the person saw loss."""
-        return set(read(self.approvals, {}).get(str(job), {}).get("rejected", []))
+        return set(self.answers().get(str(job), {}).get("rejected", []))
 
     def judge(self, job, value, seen=None):
         """Keeps the latest answer on a ranking: seen(record) writes a yes, None is a no."""
-        items = read(self.approvals, {})
+        items = self.answers()
         mine = items.setdefault(str(job), {})
         mine["rejected"] = [h for h in mine.get("rejected", []) if h != value] + ([] if seen else [value])
         if seen:
@@ -198,7 +238,7 @@ class Runs:
         folder = safe(job, job / "episodes" / name / "crops")
         ranking = safe(folder, folder / "crops.txt")
         require(ranking.is_file() and digest(ranking) == value and any(folder.glob("*.png")),
-                "El rànquing no coincideix. Torna a mirar els crops.", 409)
+                "Els crops han canviat des que els vas obrir. Torna’ls a mirar.", 409)
         self.judge(job, value, None if no else lambda mine: mine.setdefault("episodes", {}).update({name: value}))
         return {"ep": name}
 
@@ -237,7 +277,7 @@ class Runs:
                 record = dict(crf=value, config=digest(path), hash=body["rankingHash"], path=str(ranking.relative_to(job)))
                 self.judge(job, record["hash"], lambda mine: mine.update({"final" if final else "samples": record}))
                 return {"crf": value}
-        raise Error(409, "El rànquing no coincideix. Torna a mirar els crops.")
+        raise Error(409, "Els crops han canviat des que els vas obrir. Torna’ls a mirar.")
 
     def command(self, job, action, options):
         require(isinstance(options, dict) and action in ("analyze", "calibrate", "crops", "verify", "encode", "series", "patch", "trim"))
@@ -304,10 +344,13 @@ class Runs:
             return "moments", [jd, *map(str, frames)]
         if action == "crops":
             return "crops", [jd, "--samples", crf(options["crf"]), "--profile", profile, *crop] if options else [jd]
-        short = hdr4k(job) or needs_short_verify(source)
+        meta = probe(source)
+        short = hdr4k(job) or uhd_hdr(meta)
         if action == "verify":
             return "verify", [jd] if short else [jd, "--full"]
-        require(not output.exists() or (job / "encode_state.json").is_file(), "La sortida ja existeix.", 409)
+        if not (job / "encode_state.json").is_file():
+            free(output)
+        check_dolby(self.root, cfg, meta)
         return ("chain" if short else "auto"), [jd]
 
     def plan(self, job, action, options):
@@ -316,7 +359,7 @@ class Runs:
         except (TypeError, ValueError, KeyError, AttributeError):
             raise Error(422, "Revisa la configuració del títol.") from None
 
-    def post(self, job, action, body, run_id=None, audio=False):
+    def post(self, job, action, body, run_id=None, workshop=None):
         with self.guard():
             if action == "stop-after-episode":
                 require(not body and safe(job, job / "series.json").is_file())
@@ -333,25 +376,25 @@ class Runs:
                         require(not body and r["owned"] and r["running"] and process(r, stop=True),
                                 "No es pot identificar aquesta execució.", 409)
                         path = safe(folder, folder / "lab_runs" / (run_id + ".json"))
-                        write(path, dict(read(path), stopped=True))
+                        with self.marks:
+                            write(path, dict(read(path), stopped=True))
                         return {"runId": run_id, "tool": r["tool"]}
                     if action == "runs" and r.get("requestId") and r["requestId"] == body.get("requestId"):
-                        require(folder == job and (r["tool"] == "audio") == audio and r["request"] == body,
+                        require(folder == job and (r["tool"] if r["tool"] in WORKSHOPS else None) == workshop and r["request"] == body,
                                 "Identificador de petició repetit.", 409)
                         return {"runId": r["id"]}
             require(action == "runs", "Execució desconeguda.", 404)
             request = body.get("requestId")
             require(isinstance(request, str) and 0 < len(request) <= 128
-                    and (audio or body.keys() <= {"requestId", "action", "options"}))
-            light = not audio and body.get("action") in ("analyze", "crops") and "missing" not in (body.get("options") or {})
+                    and (workshop or body.keys() <= {"requestId", "action", "options"}))
+            light = workshop == "tracks" or workshop == "audio" and body.get("action") == "measure" or not workshop and body.get("action") in ("analyze", "crops") and "missing" not in (body.get("options") or {})
             self.busy(job if light else None)  # a minute's work can go beside another title's encode
             rid = uuid.uuid4().hex
-            if audio:
-                from .audio import command
-                command(job, body)
-                tool, args = "audio", [str(job), rid]
+            if workshop:
+                import_module("." + workshop, __package__).command(job, body)
+                tool, args = workshop, [str(job), rid]
                 tools = Path(__file__).resolve().parents[1]
-                program = ["-m", "server.audiojob"]
+                program = ["-m", f"server.{workshop}job"]
             else:
                 tool, args = self.plan(job, body.get("action"), body.get("options", {}))
                 tools = toolbox(self.root)

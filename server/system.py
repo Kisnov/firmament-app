@@ -3,6 +3,6 @@ import os
 
 WINDOWS = os.name == "nt"
 if WINDOWS:
-    from .windows import fresh, in_job, launch, lock, matches, priority, process, recycle, unlock, writing
+    from .windows import fresh, in_job, launch, lock, matches, move_new, priority, process, recycle, unlock, writing
 else:
-    from .posix import fresh, in_job, launch, lock, matches, priority, process, recycle, unlock, writing
+    from .posix import fresh, in_job, launch, lock, matches, move_new, priority, process, recycle, unlock, writing

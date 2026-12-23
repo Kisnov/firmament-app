@@ -45,6 +45,8 @@ def crops(src, out, n, tag, span=(0.03, 0.97), step=5):
         b = np.frombuffer(r.stdout, dtype="<u2")
         return b.reshape(H, W).astype(np.float32) if b.size == W * H else None
 
+    tags = source_tags(src)
+    tags = tags and tags + ","
     rows = []
     for i in range(n):
         t = t0 + vo["duration"] * (span[0] + (span[1] - span[0]) * i / max(1, n - 1))
@@ -66,12 +68,12 @@ def crops(src, out, n, tag, span=(0.03, 0.97), step=5):
         name = f"{tag}{i + 1:02d}_{t / 60:05.1f}min_x{x}_y{y}.png"
         # format on both: an 8-bit source (1080p BD) vs the 10-bit encode would otherwise be blended at a depth
         # ffmpeg picks, and the x48 gain assumes 10-bit
-        fc = (f"[0:v]crop={a.w}:{a.h}:{x + cx}:{y + cy},format=yuv420p10le[a];"
+        fc = (f"[0:v]{tags}crop={a.w}:{a.h}:{x + cx}:{y + cy},format=yuv420p10le[a];"
               f"[1:v]crop={a.w}:{a.h}:{x}:{y},format=yuv420p10le[b];"
               f"[a]split[a1][a2];[b]split[b1][b2];[a2][b2]blend=all_mode=difference,format=yuv420p10le,"
               f"lutyuv=y='clip(val*48,0,1023)':u=512:v=512[d];[a1][b1][d]hstack=3,format=rgb24")
         r = run([FFMPEG, "-y", "-hide_banner", "-v", "error", *seek(t), "-i", src, *seek(t), "-i", out,
-                 "-filter_complex", fc, "-frames:v", "1", os.path.join(dst, name)], check=False)
+                 "-filter_complex", fc, "-frames:v", "1", "-update", "1", os.path.join(dst, name)], check=False)   # -update: a % in the folder is not a pattern
         lvl = "dark" if np.percentile(e[y:y + a.h, x:x + a.w], 50) < 0.25 * e.max() else "mid/bright"
         m = float(win.max()) / 64
         rows.append((m, name, lvl, r.returncode))
@@ -95,4 +97,6 @@ with open(os.path.join(dst, rank), "w", encoding="utf-8") as fh:
     fh.write("Worst window per frame, ranked by mean |diff| (10-bit code values):\n")
     for m, name, lvl, rc in sorted(rows, reverse=True):
         fh.write(f"{m:6.2f}  {lvl:<10}  {name}{'' if rc == 0 else '  FFMPEG FAILED'}\n")
+if rows and all(rc for *_, rc in rows):
+    sys.exit("ERROR: FFmpeg could not write any crop")
 print(f"ranking -> crops\\{rank}")
