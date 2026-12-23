@@ -1,0 +1,51 @@
+name: Merge Dependabot
+
+# Merges a Dependabot PR once all its checks pass, if every update in it is a patch, or a minor one outside 0.x. The rest wait for a person.
+# It checks out nothing and runs nothing of the PR.
+on:
+  workflow_run:  # zizmor: ignore[dangerous-triggers] no checkout, no code of the PR
+    workflows: [Tests]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      checks: read
+      contents: write
+      pull-requests: write
+      statuses: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          pr="$(gh api "repos/$GH_REPO/commits/$SHA/pulls" --jq "[.[] | select(.state == \"open\" and .user.login == \"dependabot[bot]\" and .base.ref == \"dev\" and .head.sha == \"$SHA\" and .head.repo.full_name == \"$GH_REPO\")][0].number // empty")"
+          if [ -z "$pr" ]; then
+            echo "::notice::$SHA is not the head of an open Dependabot PR to dev."
+            exit 0
+          fi
+          # Dependabot lists each dependency in the commit message.
+          if ! gh api "repos/$GH_REPO/commits/$SHA" --jq .commit.message | awk '
+              /^- dependency-name:/ { n++ }
+              /^  dependency-version:/ { v = $2 }
+              /^  update-type: version-update:semver-patch$/ { ok++ }
+              /^  update-type: version-update:semver-minor$/ && v !~ /^0\./ { ok++ }
+              END { exit !(n > 0 && n == ok) }'; then
+            echo "::notice::#$pr has a major update, a minor one of 0.x or one with no type: it waits for a person."
+            exit 0
+          fi
+          # The other checks (zizmor, CodeQL) may end after the tests.
+          if ! gh pr checks "$pr" --watch --fail-fast > /dev/null; then
+            echo "::notice::#$pr has failed checks."
+            exit 0
+          fi
+          gh pr merge "$pr" --merge --match-head-commit "$SHA"

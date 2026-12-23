@@ -1,0 +1,59 @@
+name: Labels
+
+# Labels each PR by the prefix of its title (`feat:`, `fix:`, `docs:`, the rest is maintenance), or of its branch when the title has none.
+# Other labels are never touched. A PR from a fork gets a read-only token, so it stays without a label.
+on:
+  pull_request:
+    types: [opened, reopened, edited]
+
+permissions: {}
+
+concurrency:
+  group: labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    # Dependabot labels its own PRs (dependencies, python…); a fork's token can't write labels.
+    if: >-
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'edited' || github.event.changes.title)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Label by title or branch prefix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          kind() {
+            case "$1" in
+              feat) echo enhancement ;;
+              fix) echo bug ;;
+              docs) echo documentation ;;
+              chore|ci|refactor|perf|test|build|style|revert) echo maintenance ;;
+            esac
+          }
+          type=""
+          if [[ "$TITLE" =~ ^([a-z]+)(\([^\)]*\))?!?: ]]; then
+            type="${BASH_REMATCH[1]}"
+          elif [[ "$BRANCH" =~ ^([a-z]+)/ ]]; then
+            type="${BASH_REMATCH[1]}"
+          fi
+          wanted="$(kind "$type")"
+          echo "title type: '${type}' → label: '${wanted:-none}'"
+          current="$(gh pr view "$PR" --json labels --jq '.labels[].name')"
+          for label in enhancement bug documentation maintenance; do
+            if [[ "$label" != "$wanted" ]] && grep -qxF "$label" <<< "$current"; then
+              gh pr edit "$PR" --remove-label "$label"
+            fi
+          done
+          if [[ -n "$wanted" ]] && ! grep -qxF "$wanted" <<< "$current"; then
+            gh pr edit "$PR" --add-label "$wanted"
+          fi

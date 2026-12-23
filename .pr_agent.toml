@@ -1,0 +1,28 @@
+# Read by Qodo's hosted app and by pr-agent.yml. Keep both copies equal.
+
+[pr_reviewer]
+extra_instructions = '''
+Be direct and brief. Real bugs (behaviour, data loss, security) before style; no guards for impossible cases. The rules by path
+are in `.coderabbit.yaml` (reviews.path_instructions): apply them too.
+
+Project facts:
+- One person, one local process on 127.0.0.1. The page in `web/` is the only client of the API and ships with it: fields may
+  change without aliases, as long as `docs/api.md` changes too.
+- Python standard library only (NumPy is optional, for the audio workshop) and plain ES modules: never suggest a package or a build.
+- Interface text is in Catalan, everything else in English.
+- Encodes are detached processes that outlive the app; it finds them again by process id and creation time.
+'''
+
+[pr_code_suggestions]
+extra_instructions = '''
+Only real bugs, no style.
+Be direct and brief. Real bugs (behaviour, data loss, security) before style; no guards for impossible cases. The rules by path
+are in `.coderabbit.yaml` (reviews.path_instructions): apply them too.
+
+Project facts:
+- One person, one local process on 127.0.0.1. The page in `web/` is the only client of the API and ships with it: fields may
+  change without aliases, as long as `docs/api.md` changes too.
+- Python standard library only (NumPy is optional, for the audio workshop) and plain ES modules: never suggest a package or a build.
+- Interface text is in Catalan, everything else in English.
+- Encodes are detached processes that outlive the app; it finds them again by process id and creation time.
+'''

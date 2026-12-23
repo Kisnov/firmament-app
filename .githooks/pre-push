@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Opt-in: `git config core.hooksPath .githooks`. The quick checks before every push; the whole suite is run by hand.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+git ls-files 'web/js/*.js' | while read -r file; do
+  node --input-type=module --check < "$file" || { echo "$file"; exit 1; }
+done || exit 1
+python -B -c 'import pathlib, subprocess
+for f in subprocess.check_output(["git", "ls-files", "*.py"], text=True).split("\n"):
+    if f: compile(pathlib.Path(f).read_bytes(), f, "exec")'

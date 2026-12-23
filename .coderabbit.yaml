@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: "Direct and brief. Real bugs (behaviour, data loss, security) before style. Do not ask for long comments or for guards against impossible cases."
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        - The interface is in Catalan; code, comments, docs, commits and PR titles are in short English. Do not ask to translate either.
+        - Python standard library, plain ES modules, WebGL2 and CSS only: no packages, no build, no CDN. It works offline.
+        - Nothing in `sortida/` is moved, renamed or deleted, what is in `entrada/` is only read or added to, and an existing
+          file is never written over, here or on the NAS.
+        - What depends on the operating system goes in server/windows.py and server/posix.py, by the names in server/system.py.
+        - The repo holds no media, film titles, paths or personal data: point out any that appears.
+    - path: "server/**"
+      instructions: |
+        It listens on 127.0.0.1 only; every POST needs `X-Lab: 1` and the right Origin. A change in what the page reads
+        updates docs/api.md in the same PR. Unknown is `null`, never 0 or a guess. Runs are detached and outlive the app.
+    - path: "tools/**"
+      instructions: |
+        A tool writes to a new file and gives it its final name only once it is checked. A person approves the CRF and the
+        final crops: no tool takes that decision.
+    - path: "tests/**"
+      instructions: |
+        They run on Linux and Windows. A fix comes with a test that fails without it.
+    - path: ".github/workflows/**"
+      instructions: |
+        Actions pinned by SHA; untrusted input reaches `run:` only through `env:`; the fewest permissions.
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  learnings:
+    scope: auto

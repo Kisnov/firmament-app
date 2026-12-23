@@ -1,0 +1,73 @@
+name: PR-Agent
+
+# PR-Agent reviews each PR to dev with the free tier of Gemini. Its settings are in .pr_agent.toml. It reads the PR through the API:
+# no checkout, nothing of the PR runs. It needs the secret GEMINI_API_KEY (Google AI Studio); without it, it does nothing.
+on:
+  pull_request:
+    branches: [dev]
+    # No synchronize: a review per push would spend the free daily quota. Comment /review or /improve to re-run;
+    # /describe never runs (it would overwrite the hand-written PR body).
+    types: [opened, reopened, ready_for_review]
+  issue_comment: # zizmor: ignore[dangerous-triggers] only Kisnov triggers it (job if), no checkout
+    types: [created]
+
+permissions: {}
+
+jobs:
+  pr-agent:
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.sender.type != 'Bot') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       github.event.comment.user.login == 'Kisnov' &&
+       (startsWith(github.event.comment.body, '/review') || startsWith(github.event.comment.body, '/improve') ||
+        startsWith(github.event.comment.body, '/ask ')))
+    runs-on: ubuntu-latest
+    # One model chain can take 16 min (480 s for Hydrogen, then 480 s for the fallback) and a big PR may need more
+    # than one call.
+    timeout-minutes: 45
+    concurrency:
+      group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+      queue: max # a later command waits its turn instead of replacing a pending one
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # A comment carries no PR details: fetch them, so a command on a fork's PR or a PR to another branch is skipped
+      # like the automatic review (a fork's diff must not reach the model in a job holding the secrets).
+      - name: Check the PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.issue.pull_request.url || github.event.pull_request.url }}
+          HAS_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "::notice::No GEMINI_API_KEY secret: no review."
+            exit 0
+          fi
+          read -r base head_repo < <(gh api "$PR_URL" --jq '.base.ref + " " + .head.repo.full_name')
+          if [ "$base" = dev ] && [ "$head_repo" = "$GITHUB_REPOSITORY" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipped: PR to $base from $head_repo"
+          fi
+      - if: steps.pr.outputs.ok == 'true'
+        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd # 0.51.0-github_action
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Each model has its own free quota, so the fallback still answers when the first one is spent.
+          config.model: gemini/gemini-4-hydrogen
+          config.fallback_models: '["gemini/gemini-3.8-flash"]'
+          # A thinking model on the free tier can take minutes; nobody waits on this job (the default is 120 s). On a
+          # big PR Hydrogen timed out twice at 300 s: give it 8 minutes once, then move on to the fallback.
+          config.ai_timeout: "480"
+          config.retry_same_model_on_timeout: "false"
+          # The PR body is written by hand: never overwrite it. /improve also runs the review.
+          github_action_config.auto_describe: "false"
+          github_action_config.auto_review: "true"
+          github_action_config.auto_improve: "true"
