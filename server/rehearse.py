@@ -97,8 +97,11 @@ def main(jobdir, c):
     hdr = c.hdr_info(job["source"])
     if not (hdr and hdr["dovi"]):
         return 0
+    vi, crop = c.video_info(job["source"]), job.get("crop")
+    # a "crop" of the whole picture takes nothing away: the metadata still has to say where the black bars are
+    cut = bool(crop) and crop != f"{vi['width']}:{vi['height']}:0:0"
     source, rpu, done = Path(job["source"]).stat(), jobdir / "dv_rpu.bin", jobdir / "dv_rehearsal.json"
-    made = dict(source=Path(job["source"]).name, size=source.st_size, mtime=source.st_mtime, crop=bool(job.get("crop")))
+    made = dict(source=Path(job["source"]).name, size=source.st_size, mtime=source.st_mtime, crop=cut)
     if rpu.exists():
         if done.exists() and json.loads(done.read_text("utf-8")) == made:
             return 0

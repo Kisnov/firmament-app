@@ -64,6 +64,7 @@ Active {titleId, ep, tool, stage, external:bool, runId|null, since, lastNews, ch
 | `GET /api/v1/titles/{id}/pictures` | `{state:"new"|"making"|"done"|"failed", folder, pairs, stale, reason}` of the comparison pictures (`pairs`: while `making`, the ones made so far), see below; null while the encode is not verified or has no final crops |
 | `GET /api/v1/titles/{id}/pictures/{name}` | one of its pictures, a PNG: `source` or `encode` of a pair |
 | `GET /api/v1/titles/{id}/frame?ep=&n=` | JPEG of its n-th frame, 960 px wide (HDR brought to a normal screen, only to find the place) |
+| `GET /api/v1/titles/{id}/look?n=&v=` | JPEG, 1280 px wide, of the source of a film, whole, at the n-th (0-5) of the moments where the analysis looks for the crop (.1, .25, .4, .55, .7, .85 of its length; up to 16 s later if there it is black). HDR is brought to a normal screen. The page draws on it the crops of the report (`Crop per point`), and what a person picks is saved with the decisions, also `W:H:0:0` for none: an empty crop is looked for by `auto.py`. With `v` (any text that changes with the source) the browser keeps it |
 | `GET /api/v1/titles/{id}/poster?ep=&v=` | JPEG, 720 px wide, to know a title by: one of a few key frames from 30 % on, of its encode if it is whole and of its source if not. Kept in `state/posters`; with `v` (any text that changes with the title) the browser keeps it too |
 | `GET /api/v1/titles/{id}/play?ep=` | `{duration, start, fps, width, height, codec (as a browser names it; null = none plays it), format, hdr, dovi, audio:[{index,codec,language,name,default,channels}], subs:[{index,codec,language,name,default,text (can be shown), styled}]}` of any encode that got to its end |
 | `GET /api/v1/titles/{id}/play/stream?ep=&t=&audio=&convert=` | fragmented MP4 from the key frame before `t`, see Player |
@@ -100,6 +101,7 @@ run, not the video's.
 | `/api/v1/titles/{id}/pictures` | `{}` | makes them now, in the thread of the server: ask again with GET |
 | `/api/v1/titles/{id}/pictures/open` | `{}` | opens their folder in the file explorer |
 | `/api/v1/titles/{id}/pictures/block` | `{links,lang}` | `{block}`: the comparison for the description, from the links that a person pastes. Writes nothing; 422 when it is not one direct link for each picture |
+| `/api/v1/titles/{id}/clean` | `{bytes}` | sends to the Recycle Bin what a finished encode no longer needs, see below. `bytes` is what the person was told; 409 if it is not that any more, if something runs on the title, or if it does not fit in the Bin → `{bytes}` |
 | `/api/v1/titles/{id}/leave` | `{leave}` | do not tell again of this cut (`state/left.json`), or do. A later cut is told |
 | `/api/v1/runs/{id}/stop` | `{}` | only runs we started and still identify exactly; kills the tree |
 | `/api/v1/titles/{id}/stop-after-episode` | `{}` | creates `STOP` |
@@ -125,6 +127,12 @@ They go to `sortida/<name>.comparativa/` (a series: beside its folder), which ge
 Made by itself once an encode is verified and has its crops, only for what was verified after it was turned on, and once: if a person takes the folder away, it is not made again
 unless asked. `nas.py` copies the folder beside the film or the series in `fets/`, with `comparativa.json` last: when it is there, all are. A problem with the pictures does not stop the film.
 Nothing here uploads a picture. Pasted links are matched by the names of the files when the host keeps them, else by their order.
+
+## Clean a finished title
+`server/clean.py`. `clean:{bytes}|null` in the detail of a title: the weight of `chunks`, `video_joined.mkv` and `video_dv.mkv`, that are already inside the final file; of a series, those of all its episodes,
+once it is complete. Null at any doubt: the final file is not in `sortida/` or weighs less than the joined video, the check is missing, bad or older than the encode, a piece is newer than the encode,
+or a person rejected it. Nothing else goes: not the source, the final file, the measures, the logs, the crops or the audio. Only when a person asks. The space comes back when the Bin is emptied; Windows
+deletes for good what does not fit in it, and the oldest things of a full one, so `system.fits` looks first and nothing is touched if it does not fit or that cannot be known.
 
 ## First start
 Only in the installed app (`FIRMAMENT_DATA` is set) when there is no working folder yet or a needed program is missing. `/` is then `setup.html`,

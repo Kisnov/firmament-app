@@ -3,6 +3,6 @@ import os
 
 WINDOWS = os.name == "nt"
 if WINDOWS:
-    from .windows import FONTS, fresh, gentle, in_job, launch, lock, matches, move_new, priority, process, recycle, show, unlock, writing
+    from .windows import FONTS, fits, fresh, gentle, in_job, launch, lock, matches, move_new, priority, process, recycle, show, unlock, writing
 else:
-    from .posix import FONTS, fresh, gentle, in_job, launch, lock, matches, move_new, priority, process, recycle, show, unlock, writing
+    from .posix import FONTS, fits, fresh, gentle, in_job, launch, lock, matches, move_new, priority, process, recycle, show, unlock, writing

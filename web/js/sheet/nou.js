@@ -3,6 +3,7 @@ import { h, num, size, day, span, clock, lower, state, notice, words } from '../
 import { get, post, run, id } from '../api.js';
 import { go, verb } from './cua.js';
 import { dots } from './charts.js';
+import { boxes, retall } from './retall.js';
 import { outline, surveyed, shared, follower, differences, presence, ranges } from './serie.js';
 
 const E = encodeURIComponent;
@@ -230,7 +231,7 @@ export function findings(text) {
   const out = [], add = (k, v, kind = 'fact', what) => out.push({ k, v, kind, what }), m = r => r.exec(text);
   const crop = m(/consistent crop: (\d+):(\d+):(\d+):(\d+)/), bad = /crop NOT consistent/.test(text), v = m(/== Video: (\S+) (\d+)x(\d+) (\S+) ([\d.]+) fps/), i = m(/== Interlacing: (\d+)\/(\d+) .*-> (.*)/), g = m(/== Grain PSNR.*?: ([\d.]+(?:, [\d.]+)*) dB -> (.+?) grain/), d = m(/== Darkness .*?median YAVG (\d+) \| <60: ([\d.]+)%/), hdr = m(/HDR10: mastering \S+ nits, MaxCLL\/MaxFALL (\S+),/);
   if (v) add('Vídeo', `${v[2]}×${v[3]}, ${fps(+v[5])} fps, ${/10/.test(v[4]) ? '10' : '8'} bits`);
-  if (bad) add('Retall', 'No és igual a tota la pel·lícula', 'warn', 'Mira-la en uns quants punts i escriu el retall més gran.'); else if (crop) add('Retall', v && crop[1] === v[2] && crop[2] === v[3] ? 'Cap: la imatge omple tot el quadre' : `${crop[1]}×${crop[2]}, igual en tots els punts`, 'ok');
+  if (bad) add('Retall', 'No és igual a tota la pel·lícula', 'warn', 'Tria’l més avall, sobre sis imatges de la font.'); else if (crop) add('Retall', v && crop[1] === v[2] && crop[2] === v[3] ? 'Cap: la imatge omple tot el quadre' : `${crop[1]}×${crop[2]}, igual en tots els punts`, 'ok');
   if (i) { const f = +i[1] / +i[2]; /NEEDED/.test(i[3]) ? add('Entrellaçat', `${num(f * 100)} % dels frames`, 'bad', 'Aquest flux no desentrellaça. No l’encodis així: revisa la font o busca’n una de progressiva.') : add('Entrellaçat', 'No, és progressiva', 'ok'); }
   if (/HDR=True/.test(text)) add('HDR', hdr ? `${/DOLBY VISION present/.test(text) ? 'Dolby Vision i ' : ''}HDR10, ${/^0\/0$/.test(hdr[1]) ? 'sense MaxCLL ni MaxFALL' : `MaxCLL i MaxFALL ${hdr[1]}`}` : 'Sí. Es conserva'); else if (/HDR=False/.test(text)) add('HDR', 'No, és SDR');
   if (g) add('Gra', { heavy: 'Molt', strong: 'Molt', medium: 'Moderat', moderate: 'Moderat', light: 'Poc', low: 'Poc', little: 'Poc', no: 'Gens' }[g[2].split(/[\s/]/)[0].toLowerCase()] ?? g[2]);
@@ -278,7 +279,7 @@ export async function decisions(t, poll, app) {
   // One table of tracks for a film, or one for each group of episodes that have the same ones.
   const sources = many ? more.groups : [await get(`/sources/${id(s.id)}/probe`)], groups = sources.map((g, i) => { const list = many ? shared(g.tracks) : g.tracks, before = saved(many && d.config.overrides?.[g.eps[0]]?.job || (i ? null : config), list); return { eps: g.eps, before, tracks: before ?? propose(list) }; });
   const [main, ...others] = groups; let profile = config.profile ?? d.proposed ?? null, dirty = false, known = false;
-  const crop = h('input.crop', { type: 'text', value: config.profile ? config.crop ?? '' : survey?.crop ?? '', placeholder: many ? 'Sense retall' : 'Automàtic', pattern: '\\d+:\\d+:\\d+:\\d+', oninput: () => { dirty = true; check(); } });
+  const crop = h('input.crop', { type: 'text', value: config.profile ? config.crop ?? '' : survey?.crop ?? '', placeholder: many ? 'Sense retall' : 'Automàtic', pattern: '\\d+:\\d+:\\d+:\\d+', oninput: () => { dirty = true; frames?.draw(); check(); } });
   const save = h('button.btn.main', { type: 'submit' }), just = h('button.btn', { type: 'submit' }, 'Només desa'), hint = h('p.small', { role: 'status' }), profiles = h('div', { role: 'radiogroup', 'aria-label': 'Perfil' });
   /** Whether these decisions need new measurements: then saving them and measuring is one step. */
   const measure = () => profile !== config.profile || (crop.value.trim() || null) !== (config.crop || null) || (config.crf == null && !d.calibrations.some(c => c.dir === '.' && c.results?.length));
@@ -286,6 +287,10 @@ export async function decisions(t, poll, app) {
   const urgent = f => ({ bad: 2, warn: 2, info: 1 })[f.kind] ?? 0;
   const files = carried(sources, many), seen = read ? jumps(text, many) : [], found = [...read ? [...survey?.facts ?? [], ...findings(text).filter(f => !survey || !['Retall', 'Entrellaçat'].includes(f.k)), ...seen] : [], ...files].sort((a, b) => urgent(b) - urgent(a)), heed = [2, 1].map(n => words([...new Set(found.filter(f => urgent(f) === n).map(f => f.brief ?? lower(f.k)))])), wrong = found.find(f => f.kind === 'bad'), grain = !config.profile && found.find(f => f.k === 'Gra');
   const all = groups.reduce((n, g) => n + (g.eps?.length ?? 1), 0), whole = f => survey?.facts.includes(f) || seen.includes(f) || files.includes(f);
+  /** The analysis found no single crop, or looks for none: a person has to say it, and sees the source to do so. */
+  const byHand = !many && found.some(f => f.k === 'Retall' && f.kind === 'warn' || f.k === 'Entrellaçat' && f.kind === 'bad'), choices = !many && read && sources[0].width ? boxes(text, sources[0].width, sources[0].height) : [];
+  if (byHand) crop.placeholder = 'Per triar';
+  const frames = choices.length ? retall(`/titles/${id(t.id)}/look?v=${s.size}-${s.mtime}`, sources[0], choices, crop, () => { dirty = true; check(); }) : null;
   if (files.some(f => f.k === 'HDR10+')) for (const f of found) if (f.k === 'HDR') f.v = f.v.replace(/HDR10\b/, 'HDR10 i HDR10+');
   const finding = f => h('div.' + f.kind, h('dt', f.k), h('dd', urgent(f) ? h('span.sr', urgent(f) > 1 ? 'Avís: ' : 'Per saber: ') : null, f.kind === 'fact' ? h('span.under', f.v) : state(f.kind, f.v), many && urgent(f) && !whole(f) ? h('span.small.muted', ` Mirat només a ${at([more.sample])}.`) : null, f.what && f !== wrong ? h('p.small.muted.under', f.when ? h('b', f.when, ' ') : null, f.what, f.todo ? h('b.todo', f.todo) : null) : null));
   for (const g of groups) { const none = silent(g.tracks); for (const x of g.tracks) x.silent = none; }
@@ -293,9 +298,9 @@ export async function decisions(t, poll, app) {
   /** What is missing says where it is. */
   const jump = (text, find) => h('button.quiet', { type: 'button', onclick: () => { const el = find(); el?.closest('details')?.setAttribute('open', ''); el?.scrollIntoView({ block: 'center' }); el?.focus({ preventScroll: true }); } }, text);
   const check = failed => {
-    const u = groups.flatMap(g => g.tracks).filter(x => x.keep && x.language === 'und').length, m = measure(), q = verb(app.snap, '', 'calibrate'), typed = wrong?.k === 'Entrellaçat' && known && !many && !crop.value.trim();   // auto.py only looks for the crop of a progressive source
+    const u = groups.flatMap(g => g.tracks).filter(x => x.keep && x.language === 'und').length, m = measure(), q = verb(app.snap, '', 'calibrate'), typed = byHand && !crop.value.trim();   // auto.py stops there
     save.disabled = !profile || u > 0 || (!!wrong && !known) || typed;
-    hint.replaceChildren(failed ? h('span.state-lost', failed) : wrong && !known ? 'Hi ha un avís a dalt de tot.' : typed ? jump('Amb una font entrellaçada el retall no es busca sol: escriu-lo', () => crop) : !profile ? jump('Tria un perfil', () => profiles.querySelector('input')) : u ? jump(`Falta l’idioma ${u === 1 ? 'd’una pista' : `de ${num(u)} pistes`}`, () => [...document.querySelectorAll('.lang')].find(x => x.value === 'und')) : dirty ? 'Hi ha canvis per desar.' : '');
+    hint.replaceChildren(failed ? h('span.state-lost', failed) : wrong && !known ? 'Hi ha un avís a dalt de tot.' : typed ? jump('Falta triar el retall', () => frames?.first() ?? crop) : !profile ? jump('Tria un perfil', () => profiles.querySelector('input')) : u ? jump(`Falta l’idioma ${u === 1 ? 'd’una pista' : `de ${num(u)} pistes`}`, () => [...document.querySelectorAll('.lang')].find(x => x.value === 'und')) : dirty ? 'Hi ha canvis per desar.' : '');
     save.textContent = !m ? 'Desa les decisions' : q ? 'Desa i posa el calibratge a la cua' : 'Desa i calibra'; just.hidden = !m; just.disabled = save.disabled;
   };
   const map = others.length ? presence(groups) : null, aside = h('div.weights'), film = !many && sources[0].tracks.find(t => t.type === 'video' && t.bytes);
@@ -316,7 +321,8 @@ export async function decisions(t, poll, app) {
         : null, heed[0] || heed[1] ? h('p.lead-in', heed[0] ? h('b', `Abans d’encodar, mira: ${heed[0]}. `) : null, heed[1] ? h('span', `Només per saber: ${heed[1]}.`) : null) : null,
       ...(many ? [[found.filter(f => urgent(f))], [found.filter(f => !urgent(f) && whole(f)), `Mirat als ${num(survey?.count ?? all)} episodis`], [found.filter(f => !urgent(f) && !whole(f)), `Mirat només a ${at([more.sample])}, l’episodi de mostra`]] : heed[0] || heed[1] ? [[found.filter(urgent)], [found.filter(f => !urgent(f)), 'La resta']] : [[found]]).filter(([l]) => l.length).map(([l, of]) => [of ? h('h3.scope', of) : null, h('dl.findings', l.map(finding))]).flat(), read ? h('details', h('summary.muted.small', 'Informe sencer'), h('pre.log', { tabindex: 0, 'aria-label': 'Informe sencer' }, text)) : null,
       h('h2', 'Perfil'), d.proposed ? h('p.muted.lead-in', `La carpeta del NAS d’on ve proposa ${d.proposed}.`) : null, grain ? h('p.muted.lead-in', `Gra ${grain.v.toLowerCase()}${many ? ' a l’episodi de mostra' : ''}. Si és imatge real, ${/molt|moderat/i.test(grain.v) ? 'el perfil que guarda el gra és «Pel·lícula amb gra»' : 'sol anar bé «Imatge real neta»'}.`) : null, (profiles.append(...PROFILES.map(([k, n, note]) => h('label.choice', h('input', { type: 'radio', name: 'profile', value: k, checked: profile === k, onchange: () => { profile = k; change(); } }), h('span', n, h('small', `Perfil ${k}, ${note}`))))), profiles),
-      h('h2', 'Retall'), h('label', h('span', many ? 'Amplada:alçada:x:y, el mateix per a tots els episodis. Buit, no es retalla res.' : 'Amplada:alçada:x:y. Buit, el busca sol i s’atura si no és clar.'), crop),
+      h('h2', 'Retall'), h('label', h('span', many ? 'Amplada:alçada:x:y, el mateix per a tots els episodis. Buit, no es retalla res.' : byHand ? 'Amplada:alçada:x:y. Tria’n un aquí sota o escriu-lo.' : 'Amplada:alçada:x:y. Buit, el busca sol i s’atura si no és clar.'), crop),
+      !frames ? null : byHand ? frames.show() : h('details', { ontoggle: e => { if (e.target.open && e.target.children.length < 2) e.target.append(frames.show()); } }, h('summary', 'Mira’l sobre la font')),
       h('h2', 'Pistes'), h('p.muted', main.before ? 'Tal com ho vas desar.' : 'Noms, marques i ordre proposats segons el teu estàndard. Repassa-ho.', !many ? null : others.length ? '' : ' Tots els episodis porten les mateixes.'), map, others.length ? h('p.group-of', h('b', `${ranges(main.eps)}: ${num(main.eps.length)} episodis`), h('span.muted', 'El que triïs aquí també val per als altres, que són a sota.')) : null, main.table,
       others.map(g => h('section.group', h('p.group-of', h('b', g.eps.length === 1 ? `Només ${ranges(g.eps)}` : `${ranges(g.eps)}: ${num(g.eps.length)} episodis`)), g.diff, h('details', { open: g.tracks.some(x => x.keep && x.language === 'und') }, h('summary', 'Les seves pistes'), g.table))),
       h('div.savebar', save, just, know, hint)), Object.assign(h('span', { hidden: true }), { dirty: () => dirty, aside: weigh })];

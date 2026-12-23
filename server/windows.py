@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import threading
 import time
+import winreg
 
 kernel = C.WinDLL("kernel32", use_last_error=True)
 kernel.GetTickCount64.restype = C.c_ulonglong
@@ -142,6 +143,29 @@ def writing(path):
 def move_new(source, target):
     """Give a finished file its name. FileExistsError if somebody has it: MoveFile never writes over a file."""
     os.rename(source, target)
+
+
+def fits(path, size):
+    """Whether the Recycle Bin of its disk takes so many bytes. What does not fit, and the oldest things of a full Bin, Windows deletes for good."""
+    class Info(C.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("size", C.c_int64), ("items", C.c_int64)]
+    root, volume, info = C.create_unicode_buffer(1024), C.create_unicode_buffer(64), Info(cbSize=C.sizeof(Info))
+    if (not kernel.GetVolumePathNameW(str(path), root, len(root)) or not kernel.GetVolumeNameForVolumeMountPointW(root, volume, len(volume))
+            or C.windll.shell32.SHQueryRecycleBinW(root, C.byref(info))):
+        return False  # a network folder has no Bin
+    explorer = r"Software\Microsoft\Windows\CurrentVersion"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, explorer + r"\Policies\Explorer") as key:
+                if winreg.QueryValueEx(key, "NoRecycleFiles")[0]:
+                    return False
+        except OSError:
+            pass
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, explorer + r"\Explorer\BitBucket\Volume" + "\\" + volume.value[len("\\\\?\\Volume"):].rstrip("\\")) as key:
+            return not winreg.QueryValueEx(key, "NukeOnDelete")[0] and info.size + size <= winreg.QueryValueEx(key, "MaxCapacity")[0] * 2**20
+    except OSError:
+        return False  # nobody knows how much it takes
 
 
 def recycle(path):

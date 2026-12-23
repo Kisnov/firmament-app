@@ -10,7 +10,7 @@ import threading
 import time
 import traceback
 
-from . import pictures, play, release, scenes, serie, sources, subs, weight
+from . import clean, look, pictures, play, release, scenes, serie, sources, subs, weight
 from .base import Error, digest, ident, read, require, restore, safe, write
 from .describe import Describe
 from .nas import Nas
@@ -223,7 +223,7 @@ class App:
                     config = info["config"]
                     source = Path(config["source_dir"]) / config["sample"] if "sample" in config else config.get("source")
                 # Out of the lock: the first look at the files of a long series takes a while.
-                return dict(info, description=release.about(job, info["title"], self.describe.data["lang"]), proposed=self.nas.origin(source), length=length(config), weight=weight.of(self.root, job, info))
+                return dict(info, description=release.about(job, info["title"], self.describe.data["lang"]), proposed=self.nas.origin(source), length=length(config), weight=weight.of(self.root, job, info), clean=clean.about(self.root, job, info["title"]))
             case ["titles", key, "description"]:
                 return release.get(*self.whole(key), self.describe.data["lang"], query.get("lang", [None])[0], "new" in query)
             case ["titles", key, "pictures"]:
@@ -234,6 +234,8 @@ class App:
                 return pictures.one(said["pairs"], pictures.partial(path) if said["state"] == "making" else path, name)
             case ["titles", key, "film"]:
                 return scenes.film(self.root, self.job(key), query.get("ep", [None])[0])
+            case ["titles", key, "look"]:
+                return look.look(self.root, self.job(key), number(query, "n", 0))
             case ["titles", key, "frame"]:
                 return scenes.frame(self.root, self.job(key), query.get("ep", [None])[0], number(query, "n", 0))
             case ["titles", key, "play", *rest]:
@@ -328,6 +330,11 @@ class App:
                         except OSError:
                             raise Error(409, "No s’ha pogut obrir la carpeta. Obre-la tu: el camí és a la pàgina.") from None
                         return {}
+                    case ["titles", key, "clean"]:
+                        with self.runs.guard():
+                            job, title = self.whole(key)
+                            self.runs.busy(job)
+                            return clean.sweep(self.root, job, title, body)
                     case ["titles", key, "send"]:
                         return self.nas.send(next(t for t in self.fresh()["titles"] if t["id"] == ident(self.job(key))), body)
                     case ["queue", "pause"]:
