@@ -91,7 +91,9 @@ class FileTests(unittest.TestCase):
         path = self.make("text.mkv")
         found = subs._tracks(str(path), 1)
         self.assertEqual(list(found), [3])
-        self.assertEqual((len(found[3]), found[3][0]), (12, (1.0, "[TRUC] 1")))
+        (at, text), *rest = found[3]
+        self.assertEqual((len(rest), text), (11, "[TRUC] 1"))
+        self.assertAlmostEqual(at, 1, delta=.01)  # some versions of FFmpeg say 1.006
         meta = sources.probe(path)
         self.assertEqual((meta["plus"], meta["chapters"]), (False, 0))
         self.assertFalse(sources.hdr10plus(path, 14))
