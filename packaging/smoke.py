@@ -66,8 +66,8 @@ def main(file, top):
             sys.exit(f"Missing: {lacks}. {setup['error']}")
         call("/setup", dict(folder=str(root)))
 
-        ffmpeg = subprocess.run([next((data / "app").glob("*/python/bin/python3")), "-c", "from tools import common; print(common.FFMPEG)"],
-                                cwd=next((data / "app").glob("*/app")), capture_output=True, text=True, check=True).stdout.strip()
+        ffmpeg = subprocess.run([next((data / "app").glob("*/python/bin/python3")), "-B", "-c", "import common; print(common.FFMPEG)"],
+                                cwd=next((data / "app").glob("*/app/tools")), capture_output=True, text=True, check=True).stdout.strip()
         print(ffmpeg)
         subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=704x400:r=24:d=420", "-f", "lavfi", "-i", "sine=d=420",
                         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "flac", root / "entrada/Clip.mkv"], check=True)
