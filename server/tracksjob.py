@@ -150,6 +150,7 @@ def content(path, ids, seen):
             elif not re.match(r"\w+=", line):  # not progress: what went wrong
                 print(line, end="", flush=True)
         rows = proc.stdout.read().split()
+        print("DEBUG", proc.wait(), ids, rows, flush=True)
         require(proc.wait() == 0 and len(rows) == len(ids), "No s’ha pogut rellegir el fitxer.")
     return [r.split("=")[-1] for r in rows]
 
