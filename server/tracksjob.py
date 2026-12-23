@@ -149,8 +149,7 @@ def content(path, ids, seen):
                 seen(int(line[12:]) / 1e6)
             elif not re.match(r"\w+=", line):  # not progress: what went wrong
                 print(line, end="", flush=True)
-        rows = proc.stdout.read().split()
-        print("DEBUG", proc.wait(), ids, rows, flush=True)
+        rows = [r for r in proc.stdout.read().split("\n") if r and r[0] != "#"]  # FFmpeg 9 writes a header
         require(proc.wait() == 0 and len(rows) == len(ids), "No s’ha pogut rellegir el fitxer.")
     return [r.split("=")[-1] for r in rows]
 
