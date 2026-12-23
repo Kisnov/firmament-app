@@ -18,7 +18,7 @@ export function config(app) {
       h('p.muted.small.under-flag', 'Surt amb les mesures, les pistes i les proves ja posades. El que només saps tu, com la direcció o l’edició, t’ho demana a la pàgina del títol. En 4K HDR es fa quan has mirat els crops finals.'),
       h('fieldset', h('legend', 'Llengua'), h('div.radios', langs.map(([, box, name]) => h('label', box, name))), h('p.muted.small', 'Val per a les descripcions noves. En cada títol la pots canviar.'))),
     h('section.config', h('h2', 'Imatges comparatives'),
-      h('label.flag', shots, h('span', 'Treu-les soles quan un encode estigui verificat')),
-      h('p.muted.small.under-flag', 'Són unes 5 parelles de fotogrames sencers, la font i l’encode, en una carpeta al costat de l’encode. Si el títol va al NAS, hi van també. Firmament no les puja enlloc.')),
+      h('label.flag', shots, h('span', 'Fes-les soles quan un encode estigui verificat')),
+      h('p.muted.small.under-flag', 'Són fins a 5 parelles de fotogrames sencers, la font i l’encode, en una carpeta al costat de l’encode. Si el títol va al NAS, hi van també. Firmament no les puja enlloc.')),
     h('section.config', h('h2', 'NAS'), h('p.muted', share ? 'Hi ha una carpeta connectada.' : 'No hi ha cap carpeta connectada.'), h('div.actions', h('a.btn', { href: '#/nas' }, share ? 'Carpeta del NAS' : 'Connecta la carpeta del NAS')))];
 }

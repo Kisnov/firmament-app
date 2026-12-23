@@ -100,7 +100,9 @@ class Made(unittest.TestCase):
         self.assertFalse(self.folder.exists())  # a person took them away
         self.pictures.ask(self.job, self.titles[0])
         self.assertEqual(self.pictures.about(self.job, self.titles[0])["state"], "making")
-        write(self.folder.with_name(self.folder.name + ".firmament.part") / "3a_source.png", b"of a failed try")
+        write(pictures.partial(self.folder) / LIST, dict(version=1, pairs=[dict(source=NAMES[0])]))
+        self.assertEqual(self.pictures.about(self.job, self.titles[0])["pairs"], [dict(source=NAMES[0])])  # the ones made so far
+        write(pictures.partial(self.folder) / "3a_source.png", b"of a failed try")
         self.pictures.tick()
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()), sorted([*NAMES, LIST]))
 
@@ -161,6 +163,15 @@ class Routes(Http):
             send(path, 409)
         write(self.root / "sortida/b.comparativa" / LIST, dict(version=1, pairs=[dict(source=NAMES[0], encode=NAMES[1], hdr=False)]))
         self.assertEqual(self.fetch(url)["state"], "done")
+        self.fetch(f"{url}/{NAMES[0]}", 404)  # in the list, but taken away
+        write(self.root / "sortida/b.comparativa" / NAMES[0], b"\x89PNG")
+        write(self.root / "sortida/b.comparativa/other.png", b"other")
+        self.assertEqual(self.fetch(f"{url}/{NAMES[0]}"), b"\x89PNG")
+        for name in ("other.png", LIST):
+            self.fetch(f"{url}/{name}", 404)
+        write(pictures.partial(self.root / "sortida/b.comparativa") / NAMES[0], b"new")
+        with patch.object(pictures.Pictures, "about", return_value=dict(state="making", folder=str(self.root / "sortida/b.comparativa"), pairs=[dict(source=NAMES[0], encode=NAMES[1])])):
+            self.assertEqual(self.fetch(f"{url}/{NAMES[0]}"), b"new")  # while they are made
         with patch("server.app.show") as show:
             send(url + "/open", 200)
         show.assert_called_once_with(str(self.root / "sortida/b.comparativa"))
