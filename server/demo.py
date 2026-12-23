@@ -1,9 +1,11 @@
 """Build a synthetic, non-executable workspace in an empty directory."""
 import argparse
 import math
+import os
 from pathlib import Path
 import random
 import struct
+import time
 import zlib
 
 from .base import read, write
@@ -70,6 +72,8 @@ def build(root, audio=False):
         out = root / "sortida" / (name+".mkv")
         src.parent.mkdir(exist_ok=True)
         src.touch()
+        if n:
+            out.touch()
         write(job / "job.json", dict(source=str(src), output=str(out), profile="anim2d" if seed else "film",
                                      crf=19, fps=24, width=3840 if hdr else 1920, hdr=hdr))
         if n:
@@ -110,6 +114,15 @@ def build(root, audio=False):
     failed = jobs / "El pont invisible"
     film(failed)
     write(failed / "auto.log", b"[15:20:01] ERROR: encode failed, stopping\n")
+    cut = jobs / "La vall dels ecos"
+    film(cut)
+    write(cut / "samples/scenes.json", read(cal / "samples/scenes.json"))
+    write(cut / "samples/calibrate_results.json", rows)
+    crops(cut, "crops_samples_crf19", 12)
+    write(cut / "encode.log", b"[23:10:02] Source film: 24 fps, first frame 0s, 6 chunks x 21600 frames\n[01:02:44] Chunk 4/6: frames 64800-86399\n")
+    write(cut / "chunks/progress.txt", b"frame=9120\nfps=8.9\nprogress=continue\n")
+    for path in (cut / "encode.log", cut / "chunks/progress.txt"):
+        os.utime(path, (time.time() - 3 * 86400,) * 2)
     if audio:
         # A simulated live encode would block the workshop's first run.
         audio_files(root / "entrada")

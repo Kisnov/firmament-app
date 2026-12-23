@@ -1,7 +1,7 @@
 """A folder of episodes as one title: what is in it, its series.json and the decisions that every episode shares."""
 from concurrent.futures import ThreadPoolExecutor
+from fnmatch import translate
 from functools import lru_cache
-import glob
 from pathlib import Path
 import re
 import time
@@ -28,7 +28,8 @@ def files(root, job, data):
     source, pattern = Path(data["source_dir"]), data.get("pattern", "*.mkv")
     safe(job if source.is_relative_to(job) else root / "entrada", source)
     require(re.fullmatch(r"[^:/\\]+\.mkv", pattern, re.I), "El patró dels episodis no és vàlid.")
-    found = [safe(source, Path(name)) for name in glob.glob(str(Path(glob.escape(str(source))) / pattern))]
+    match = re.compile(translate(pattern), re.I).match  # as Windows does, also where names tell capitals apart
+    found = [safe(source, path) for path in (source.iterdir() if source.is_dir() else ()) if not path.name.startswith(".") and match(path.name)]
     require(all(path.is_file() for path in found), "Un episodi no és un fitxer.")
     return sorted(found, key=lambda path: natural(path.name))
 
@@ -100,6 +101,13 @@ def picture(metas):
                 hdr=True if True in hdr else None if None in hdr else False, dovi=any(m["dovi"] for m in metas))
 
 
+def made(episodes):
+    """The encoder's mark (`sources.mark`) of several episodes, and which ones carry it. No CRF where they differ."""
+    marks = [m["made"] for _, m in episodes if m.get("made")]
+    names, crfs = sorted({m["encoder"] for m in marks}), {m["crf"] for m in marks}
+    return dict(encoder=" i ".join(names), crf=crfs.pop() if len(crfs) == 1 else None, eps=[ep for ep, m in episodes if m.get("made")]) if marks else None
+
+
 def groups(paths):
     """Episodes with the same tracks in the same places, the largest group first."""
     found, unread = {}, []
@@ -114,10 +122,13 @@ def groups(paths):
         for i, key in enumerate(shapes(episodes[0][1]["tracks"])):
             same = [meta["tracks"][i] for _, meta in episodes]
             lines = [t["events"] for t in same if t.get("events") is not None]
-            tracks.append(dict(same[0], key=key, names=sorted({t.get("name") or "" for t in same}),
+            weights = [t.get("bytes") for t in same]
+            tracks.append(dict(same[0], key=key, bytes=None if None in weights else sum(weights), rough=any(t.get("rough") for t in same),
+                               names=sorted({t.get("name") or "" for t in same}),
                                lines=[min(lines), max(lines)] if lines else None))
         metas = [meta for _, meta in episodes]
-        result.append(dict(eps=[ep for ep, _ in episodes], layout=list(layout), durations=[meta["duration"] for meta in metas], tracks=tracks, **picture(metas)))
+        result.append(dict(eps=[ep for ep, _ in episodes], layout=list(layout), durations=[meta["duration"] for meta in metas], tracks=tracks,
+                           made=made(episodes), **picture(metas)))
     return result, unread
 
 

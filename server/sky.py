@@ -7,8 +7,11 @@ import struct
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from .base import Error, ident, read, safe, write
+from .base import Error, ident, read, restore, safe, write
 from .system import priority
+
+
+FRAME = re.compile(rb'\{[^{}]*"frameNum"[^{}]*\{[^{}]*\}[^{}]*\}')
 
 
 def metrics(values):
@@ -40,13 +43,12 @@ def windows(scores, fps, target):
 
 
 def convert(raw, count):
-    # Decode one complete document so truncated writes never become generations.
-    frames = json.loads(raw)["frames"]
-    if not frames or len(frames) != count:
-        raise ValueError
+    # A frame at a time: a whole film decoded at once takes four times its size. The count and the order show a file cut short.
     data = bytearray(count * 4)
-    scores = []
-    for i, frame in enumerate(frames):
+    scores, end = [], 0
+    for i, found in enumerate(FRAME.finditer(raw)):
+        end = found.end()
+        frame = json.loads(found[0])
         if frame["frameNum"] != i:
             raise ValueError
         m = frame["metrics"]
@@ -57,6 +59,9 @@ def convert(raw, count):
         motion = min(255, round(35 * math.log2(1 + m["integer_motion2"])))
         detail = round(255 * min(1, max(0, (m["integer_vif_scale0"] - .4) / .6)))
         struct.pack_into("<HBB", data, 4*i, 65535 if v is None else round(v*600), motion, detail)
+    rest = raw[end:].strip()
+    if not scores or len(scores) != count or not (rest.startswith(b"]") and rest.endswith(b"}")):
+        raise ValueError
     return bytes(data), scores
 
 
@@ -91,6 +96,7 @@ class Sky:
         self.seen = set()
         self.errors = {}
         self.tasks = {}
+        self.lost = []
 
     def begin(self):
         self.seen.clear()
@@ -106,7 +112,7 @@ class Sky:
                     self.pool.submit(self.build, *args)
             self.tasks.clear()
             for key in gone - self.seen - self.entries.keys():
-                saved = read(safe(self.state, self.state / f"{key}.json"))
+                saved = restore(safe(self.state, self.state / f"{key}.json"), {}, "les estrelles d’un títol que ja no hi és", self.lost)
                 if saved:
                     self.pending[key] = None
                     self.entries[key] = saved
@@ -137,26 +143,38 @@ class Sky:
                 self.tasks[key] = files, version, entry, summary["frames"]
             return key if key not in self.errors else None
 
+    def saved(self, meta, field, value, files, version, stamps=None):
+        """Takes the entry of last time if it was made from the same (`field` says what is compared) and its stars are whole."""
+        try:
+            cached = read(meta, {})
+            if cached.get(field) != value:
+                return False
+            name = cached["entry"]["url"].split("/")[-1]
+            dest = safe(self.state, self.state / name)
+            if (not dest.is_file() or hashlib.sha256(dest.read_bytes()).hexdigest() + ".bin" != name
+                    or version[0] != tuple(map(stamp, files))):
+                return False
+            if stamps:
+                write(meta, dict(cached, stamps=stamps))
+        except (Error, KeyError, AttributeError):
+            return False
+        with self.lock:
+            if self.pending.get(meta.stem) == version:
+                self.entries[meta.stem] = cached
+        return True
+
     def build(self, files, version, entry, count):
         key = entry["id"]
         stamps, fps, target = version
+        meta = safe(self.state, self.state / f"{key}.json")
+        same = [2, [list(s) for s in stamps], fps, target, count]  # 2 = shape of the saved entry
         try:
+            if self.saved(meta, "stamps", same, files, version):
+                return  # without reading a hundred megabytes again
             raw = files[-1].read_bytes()
-            signature = [2, hashlib.sha256(raw).hexdigest(), fps, target, count]  # 2 = shape of the saved entry
-            meta = safe(self.state, self.state / f"{key}.json")
-            try:
-                cached = read(meta, {})
-                if cached.get("signature") == signature:
-                    name = cached["entry"]["url"].split("/")[-1]
-                    dest = safe(self.state, self.state / name)
-                    if (dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() + ".bin" == name
-                            and stamps == tuple(map(stamp, files))):
-                        with self.lock:
-                            if self.pending.get(key) == version:
-                                self.entries[key] = cached
-                        return
-            except (Error, KeyError, AttributeError):
-                pass
+            signature = [2, hashlib.sha256(raw).hexdigest(), fps, target, count]
+            if self.saved(meta, "signature", signature, files, version, same):
+                return
             data, scores = convert(raw, count)
             values = [x for x in scores if x is not None]
             stats = metrics(values)
@@ -164,7 +182,7 @@ class Sky:
             entry.update(frames=count, hmean=stats["hmean"], p1=stats["p1"], min=stats["min"],
                          below={str(t): sum(x < t for x in values) for t in (90, 85, 80)},
                          url="/api/v1/sky/" + name)
-            saved = dict(entry=entry, worst=windows(scores, fps, target), signature=signature)
+            saved = dict(entry=entry, worst=windows(scores, fps, target), signature=signature, stamps=same)
             if stamps != tuple(map(stamp, files)):
                 raise ValueError
             dest = safe(self.state, self.state / name)
@@ -179,7 +197,7 @@ class Sky:
             with self.lock:
                 if self.pending.get(key) == version:
                     self.errors[key] = dict(titleId=entry["titleId"], level="warn",
-                                            text="No s’han pogut validar els fotogrames del VMAF.")
+                                            text="No s’han pogut validar els frames del VMAF.")
 
     def worst(self, key, n, reader):
         with self.lock:

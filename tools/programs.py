@@ -1,5 +1,5 @@
 """Where the external programs are. Used by the tools and by the server, so both run the same ones."""
-import glob, os, shutil, subprocess
+import glob, os, re, shutil, subprocess
 
 NT = os.name == "nt"
 OWN = os.path.join(os.environ["FIRMAMENT_DATA"], "programs") if os.environ.get("FIRMAMENT_DATA") else ""   # what the app itself fetched
@@ -11,7 +11,10 @@ def places():
         return [OWN, "/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin", "/opt/homebrew/bin", "/usr/local/bin"]
     files, local = os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("LOCALAPPDATA", "")
     return [OWN, *sorted(glob.glob(os.path.join(files, "ffmpeg*", "bin")), reverse=True), os.path.join(files, "MKVToolNix"),
-            *glob.glob(os.path.join(local, "Microsoft", "WinGet", "Packages", "Gyan.FFmpeg*", "**", "bin"), recursive=True)]
+            *glob.glob(os.path.join(local, "Microsoft", "WinGet", "Packages", "Gyan.FFmpeg*", "**", "bin"), recursive=True),
+            # Programs with no installer: one folder each, newest first.
+            *sorted(glob.glob(os.path.join(os.environ.get("SystemDrive", "C:") + os.sep, "Tools", "*")), reverse=True,
+                    key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"([0-9]+)", p)])]
 
 
 def has(exe, option):

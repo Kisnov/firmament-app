@@ -5,12 +5,14 @@ import sys
 
 
 def main(job):
-    for tool in ("encode", "verify", "crops"):
-        if tool == "encode" and (job / "encode_state.json").exists():
+    """Dolby Vision is rehearsed first, unless the film is encoded already."""
+    for tool in ("rehearse", "encode", "verify", "crops"):
+        if tool in ("rehearse", "encode") and (job / "encode_state.json").exists():
             import json
             if Path(json.loads((job / "job.json").read_text("utf-8"))["output"]).is_file():
                 continue
-        code = subprocess.call([sys.executable, "-B", "-u", tool + ".py", str(job)])
+        script = Path(__file__).with_name("rehearse.py") if tool == "rehearse" else tool + ".py"
+        code = subprocess.call([sys.executable, "-B", "-u", str(script), str(job)])
         if code:
             return code
     return 0

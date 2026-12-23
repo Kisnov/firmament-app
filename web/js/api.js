@@ -18,11 +18,12 @@ export function watch(onData, onDown) {
   let tag = null, timer, turn = Promise.resolve();
   const tick = () => { clearTimeout(timer); return turn = turn.then(read); };        // one at a time; await it for data newer than now
   const read = async () => {
-    let wait = watch.active ? 2000 : 15000;
+    let wait = watch.active ? 2000 : 15000, data;
     try {
       const r = await call('/snapshot', tag ? { headers: { 'If-None-Match': tag } } : undefined);
-      if (r) { tag = r.headers.get('ETag'); const d = await r.json(); watch.active = d.active.length > 0 || d.sky.ready < d.sky.total || !!d.nas.copy || d.nas.state === 'checking' || d.queue.items.some(i => i.state === 'waiting' && !d.queue.paused); wait = watch.active ? 2000 : 15000; onData(d); } else onData(null);
+      if (r) { tag = r.headers.get('ETag'); const d = await r.json(); watch.active = d.active.length > 0 || d.sky.ready < d.sky.total || !!d.nas.copy || d.nas.state === 'checking' || d.queue.items.some(i => i.state === 'waiting' && !d.queue.paused); wait = watch.active ? 2000 : 15000; data = d; } else data = null;
     } catch (e) { wait = 4000; onDown(e); }
+    if (data !== undefined) try { onData(data); } catch (e) { console.error(e); }          // a fault while drawing is not the server's
     clearTimeout(timer); timer = setTimeout(tick, document.hidden ? Math.max(wait, 15000) : wait);
   };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });

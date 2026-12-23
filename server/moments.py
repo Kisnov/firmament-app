@@ -11,11 +11,14 @@ W, H = 640, 360
 def main(folder, frames):
     sys.path[0] = str(Path.cwd())  # the workspace's own tools
     import numpy as np
+    import common
     from common import FFMPEG, fmt, run, subprocess, video_info
 
     job = json.loads((folder / "job.json").read_text(encoding="utf-8-sig"))
     src, out = job["source"], job["output"]
     dx, dy = map(int, job["crop"].split(":")[2:]) if job.get("crop") else (0, 0)
+    tags = getattr(common, "source_tags", lambda path: "")(src)  # older tools do not have it
+    tags = tags and tags + ","
     info = video_info(out)
     ranking = folder / "crops/crops_moments.txt"
     ranking.parent.mkdir(exist_ok=True)
@@ -45,9 +48,9 @@ def main(folder, frames):
             name = f"f{frame}_{frame*info['fdur']/60:05.1f}min_x{x}_y{y}.png"
             part = f"crop={W}:{H}:{{}}:{{}},format=yuv420p10le"
             run([FFMPEG, "-y", "-v", "error", *seek, "-i", src, *seek, "-i", out, "-filter_complex",
-                 f"[0:v]{part.format(x+dx, y+dy)},split[a][a2];[1:v]{part.format(x, y)},split[b][b2];"
+                 f"[0:v]{tags}{part.format(x+dx, y+dy)},split[a][a2];[1:v]{part.format(x, y)},split[b][b2];"
                  "[a2][b2]blend=all_mode=difference,format=yuv420p10le,lutyuv=y='clip(val*48,0,1023)':u=512:v=512[d];"
-                 "[a][b][d]hstack=3,format=rgb24", "-frames:v", "1", str(ranking.parent / name)])
+                 "[a][b][d]hstack=3,format=rgb24", "-frames:v", "1", "-update", "1", str(ranking.parent / name)])
         except (subprocess.CalledProcessError, ValueError, SystemExit, RuntimeError) as exc:
             print(f"{i}/{len(frames)} frame {frame}: {exc}", flush=True)
             failed += 1

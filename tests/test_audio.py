@@ -30,12 +30,12 @@ class AudioTests(unittest.TestCase):
         self.assertEqual(self.app.post(self.route+["runs"], body), result)
         rid = result["runId"]
         child = self.app.runs.children[rid]
-        self.addCleanup(child.wait, 30)
+        self.addCleanup(child.wait, 300)
         return child, self.job / "lab_runs" / (rid+".log")
 
     def finish(self, run, code=0):
         child, log = run
-        self.assertEqual(child.wait(30), code, log.read_text("utf8"))
+        self.assertEqual(child.wait(300), code, log.read_text("utf8"))
         self.app.until = 0
         return self.app.get(self.route, {})
 
@@ -127,6 +127,62 @@ class AudioTests(unittest.TestCase):
         self.assertEqual(accepted["step"], "done")
         self.assertFalse(accepted["verify"]["ok"])
 
+    def work(self, name, ref, dub):
+        """A work on two files of entrada/, measured."""
+        ids = {s["name"]: s["id"] for s in self.app.get(["audio", "sources"], {})}
+        tids = [next(t["tid"] for t in sources.probe(p)["tracks"] if t["type"] == "audio") for p in (ref, dub)]
+        body = dict(name=name, ref=dict(sourceId=ids[ref.name], tid=tids[0]), dub=dict(sourceId=ids[dub.name], tid=tids[1]))
+        self.job = self.root / "jobs" / name
+        self.route = ["audio", self.app.post(["audio"], body)["id"]]
+        return self.finish(self.start(dict(action="measure", requestId=name)))
+
+    def make(self, *args):
+        subprocess.run([FFMPEG, "-v", "error", "-nostdin", *args], check=True)
+
+    def files(self):
+        return sorted(self.entry.iterdir(), key=lambda p: "CA" in p.name)
+
+    def test_a_wrong_sync_is_not_said_to_be_right(self):
+        data = self.finish(self.start(dict(action="measure", requestId="measure")))
+        first, second = data["plan"]["offs"]
+        cut = data["plan"]["cuts"][0]
+        for n, plan in enumerate((dict(offs=[first], cuts=[]), dict(offs=[first, second], cuts=[cut + 8]), dict(offs=[first, second], cuts=[cut - 8]))):
+            data = self.app.post(self.route+["plan"], dict(plan, rev=data["rev"]))
+            failed = self.finish(self.start(dict(self.add, rev=data["rev"], requestId=str(n))), 1)
+            self.assertFalse(failed["verify"]["ok"], plan)
+        self.assertFalse((self.out / self.add["output"]).exists())
+
+    def test_a_ref_that_mkvmerge_moves(self):
+        ref, dub = self.files()
+        ts = self.entry / "ref.ts"  # its first moment is 1.4 s, and in an MKV it becomes 0
+        self.make("-i", ref, "-c:v", "copy", "-c:a", "ac3", ts)
+        data = self.work("De TS", ts, dub)
+        done = self.finish(self.start(dict(self.add, rev=data["rev"])))
+        self.assertTrue(done["verify"]["ok"])
+        out = self.out / done["output"]
+        check = tool(self.root, "verify", out, 1, out, 2, self.root / "check", "--step", 5, "--win", 8, "--tol", 2)
+        self.assertEqual(check.returncode, 0, check.stdout)
+
+    def test_a_hole_in_the_ref(self):
+        ref, dub = self.files()
+        torn = self.entry / "forat.mkv"
+        self.make("-i", ref, "-c", "copy", "-bsf:a", "noise=drop='between(pts*tb,20,22)'", torn)
+        data = self.work("Forat", torn, dub)
+        self.assertEqual(len(data["plan"]["offs"]), 2)  # only the cut that the dub has
+        self.assertAlmostEqual(data["plan"]["offs"][0], -.137, delta=.001)
+        self.assertAlmostEqual(data["plan"]["offs"][1], 2.263, delta=.001)
+
+    def test_opposite_polarity_and_dts(self):
+        ref, dub = self.files()
+        dts = self.entry / "dts.mka"
+        self.make("-i", dub, "-map", "0:a", "-af", "volume=-1,aresample=48000", "-ac", "2", "-c:a", "dca", "-strict", "-2", "-b:a", "768k", dts)
+        data = self.work("DTS", ref, dts)
+        self.assertTrue(data["plan"]["inverted"] and data["plan"]["formatChange"])
+        self.assertAlmostEqual(data["plan"]["offs"][1], 2.263, delta=.02)
+        done = self.finish(self.start(dict(self.add, rev=data["rev"], reencode=True)))
+        self.assertTrue(done["verify"]["ok"])
+        self.assertEqual(sources.probe(self.out / done["output"])["tracks"][1]["codec"], "E-AC-3")
+
     def test_resume_and_paths(self):
         for name in ("..", "a/b", "NUL", "a:b", "a.", "Balena"):
             with self.assertRaises(Error):
@@ -136,7 +192,7 @@ class AudioTests(unittest.TestCase):
         foreign = self.job / "audio_sync/dub.s16"
         foreign.write_bytes(b"untouched")
         child, log = self.start(dict(action="measure", requestId="foreign"))
-        self.assertEqual(child.wait(30), 1, log.read_text("utf8"))
+        self.assertEqual(child.wait(300), 1, log.read_text("utf8"))
         self.assertEqual(foreign.read_bytes(), b"untouched")
         before = audio.stamp(self.job / "audio_sync/ref.s16")
         foreign.rename(foreign.with_suffix(".bak"))

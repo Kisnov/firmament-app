@@ -100,6 +100,18 @@ class SourcesTest(unittest.TestCase):
         self.assertTrue(result["tracks"][1]["hi"])
         self.assertIsNone(result["duration"])
 
+    @patch("server.sources.subprocess.run")
+    def test_the_mark_of_an_encoder(self, run):
+        for head, expected in (
+                (b"\0\x05x264 - core 160 r3000 33f9e14 - H.264/MPEG-4 AVC codec - options: cabac=1 rc=crf mbtree=1 crf=18.0 qcomp=0.60\x80", dict(encoder="x264", crf=18)),
+                (b"x265 (build 188) - 3.2:[Windows] 10bit - H.265/HEVC codec - options: cpuid=1 rc=crf crf=17.3 qcomp=0.60", dict(encoder="x265", crf=17.3)),
+                (b"x264 - core 142 - options: rc=2pass mbtree=1 bitrate=8000", dict(encoder="x264", crf=None)),
+                (b"\0the title says x264 and crf=18", None), (b"", None)):
+            run.return_value.stdout = head
+            self.assertEqual(sources.mark(self.movie), expected)
+        run.side_effect = FileNotFoundError
+        self.assertIsNone(sources.mark(self.movie))
+
     @patch("server.sources._inspect")
     def test_a_language_is_the_same_however_it_was_written(self, inspect):
         said = [dict(language="cat"), dict(language="cat", language_ietf="ca"), dict(language="eng", language_ietf="ca"), dict(language="fre", language_ietf="fr"), dict(language="fre"),

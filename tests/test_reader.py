@@ -4,7 +4,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from server.base import digest, write
-from server.reader import Reader, explain, external, progress, verdict, work
+from server.episodes import main as episodes
+from server.reader import Reader, explain, external, group, progress, tried, verdict, work
 from tests.support import temporary
 
 
@@ -28,6 +29,15 @@ class ReaderTests(unittest.TestCase):
         with patch("server.reader.length", return_value=6000):
             self.assertEqual(work(self.job, config), 18000)
             self.assertIsNone(work(self.job, dict(config, crf=19)))
+
+    def test_group_of_a_title(self):
+        name = "La marea (2024) [Bluray-1080p][x265 10bit]"
+        self.assertEqual(group(dict(output=f"/feina/sortida/{name}-GRUP.mkv")), "GRUP")
+        self.assertEqual(group(dict(output_dir="La marea S01", rename=[[], ["[Remux-1080p][AVC]-ABC", "[Bluray-1080p][x265 10bit]-GRUP"]])), "GRUP")
+        for config in ({}, dict(output=name + ".mkv"), dict(output="Mig-dia.mkv"), dict(output=None, rename=None)):
+            self.assertIsNone(group(config))
+        write(self.job / "job.json", dict(profile="film", output=str(self.root / "sortida" / (name + "-GRUP.mkv"))))
+        self.assertEqual(self.reader.snapshot()["titles"][0]["group"], "GRUP")
 
     def test_partial_json_and_repair(self):
         (self.job.parent / "Subtítols").mkdir()
@@ -59,6 +69,92 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(verdict(dict(title, dv="bad"))["state"], "reject")
         self.assertEqual(verdict(dict(title, align="bad"))["state"], "reject")
         self.assertIn("4K HDR", verdict(dict(title, vmaf=None, hdr4k=True))["reasons"][0])
+
+    def finished(self, folder, output, **check):
+        """An encode verified with nothing to object, with its crops made and seen."""
+        write(folder / "job.json", dict(crf=20, output=str(output), hdr4k=False))
+        write(folder / "encode_state.json", {})
+        write(folder / "verify_result.json", dict(dict(packets_src=1002, packets_enc=1000, first_pts_src=.042, first_pts_enc=.042, alignment_bad=0), **check))
+        write(folder / "vmaf_full.json", dict(hmean=97))
+        write(folder / "crops/crops.txt", b"Header\n1.0 dark 01_1.0min_x1_y1.png\n")
+        (folder / "crops/01_1.0min_x1_y1.png").touch()
+        write(output, b"x")
+
+    def test_the_finished_file_must_be_there(self):
+        output = self.root / "sortida/Foscor.mkv"
+        self.finished(self.job, output)
+        self.runs.reviewed.return_value = True
+        title = lambda: self.reader.snapshot()["titles"][0]
+        self.assertEqual(title()["verdict"]["state"], "publish")
+        output.unlink()  # moved by the person: nothing to be alarmed about
+        snap = self.reader.snapshot()
+        self.assertEqual((snap["titles"][0]["verdict"]["state"], snap["titles"][0]["step"], snap["alerts"]), ("pending", "done", []))
+        write(self.job / "encode.log", b"[10:00] Source x: 3 chunks x 100 frames\n[10:01] Chunk 2/3: frames 100-199\n")
+        os.utime(self.job / "encode.log", (10, 10))  # encoded again and cut: what it was before says nothing
+        self.assertEqual((title()["step"], title()["cut"]["chunk"], title()["verdict"]["state"]), ("encode", 2, "pending"))
+
+    def test_a_shorter_or_shifted_encode_is_not_fit(self):
+        self.runs.reviewed.return_value = True
+        for check, text in ((dict(packets_enc=700), "hi falta un tros"), (dict(packets_enc=1003), "de més"), (dict(first_pts_enc=1.542), "1500 ms després")):
+            with self.subTest(check=check):
+                self.finished(self.job, self.root / "sortida/Foscor.mkv", **check)
+                verdict = self.reader.snapshot()["titles"][0]["verdict"]
+                self.assertEqual(verdict["state"], "review")
+                self.assertIn(text, verdict["reasons"][0])
+        self.finished(self.job, self.root / "sortida/Foscor.mkv")
+        write(self.job / "verify_result.json", dict(alignment_bad=0))  # an old one, that did not count them
+        os.utime(self.job / "vmaf_full.json")
+        self.assertEqual(self.reader.snapshot()["titles"][0]["verdict"]["state"], "publish")
+
+    def test_a_series_is_whole_when_all_its_episodes_are(self):
+        write(self.job / "series.json", dict(expected=2))
+        write(self.job / "series_summary.json", [dict(ep=e, hmean=97) for e in ("E01", "E02")])
+        for ep in ("E01", "E02"):
+            self.finished(self.job / "episodes" / ep, self.root / "sortida" / f"{ep}.mkv")
+        self.runs.seen_episodes.return_value = {e: digest(self.job / "episodes" / e / "crops/crops.txt") for e in ("E01", "E02")}
+        title = lambda: self.reader.snapshot()["titles"][0]
+        self.assertEqual((title()["step"], title()["verdict"]["state"]), ("done", "publish"))
+        write(self.job / "episodes/E03/encode.log", b"[10:00] Source x: 3 chunks x 100 frames\n[10:01] ERROR: ffmpeg failed\n")
+        self.assertEqual((title()["step"], title()["verdict"]["state"]), ("encode", "pending"))
+        self.assertIn("E03", title()["verdict"]["reasons"][0])
+        (self.job / "episodes/E03/encode.log").unlink()
+        (self.job / "episodes/E03").rmdir()
+        (self.job / "episodes/E02/verify_result.json").unlink()  # its row of the summary is no proof
+        self.assertEqual((title()["episodes"][1]["state"], title()["verdict"]["state"]), ("pending", "pending"))
+        self.finished(self.job / "episodes/E02", self.root / "sortida/E02.mkv")
+        (self.root / "sortida/E02.mkv").unlink()
+        self.assertEqual(title()["verdict"]["state"], "pending")
+        self.assertIn("E02", title()["verdict"]["reasons"][0])
+
+    def test_old_crops_of_an_episode_are_made_again(self):
+        folder = self.job / "episodes/E01"
+        self.finished(folder, self.root / "sortida/E01.mkv")
+        with patch("server.episodes.subprocess.call", return_value=0) as call, patch("builtins.print"):
+            episodes(self.job)
+            call.assert_not_called()
+            os.utime(folder / "crops/crops.txt", (10, 10))
+            episodes(self.job)
+            call.assert_called_once()
+
+    def test_a_name_is_not_an_error(self):
+        write(self.job / "encode.log", b"[10:00:00] Source TERROR.mkv: 24.000 fps, 3 chunks x 100 frames\n[10:01:00] Chunk 2/3: frames 100-199\n")
+        self.assertTrue(external(self.job))
+        write(self.job / "encode.log", b"[10:00:00] Source x.mkv: 24.000 fps, 3 chunks x 100 frames\n[10:01:00] ERROR mkvmerge: no space\n")
+        self.assertTrue(progress(self.job)["error"])
+
+    def test_what_changes_on_disk_is_seen(self):
+        write(self.job / "job.json", dict(crf=20))
+        os.utime(self.job / "job.json", (10, 10))
+        crf = lambda: self.reader.snapshot()["titles"][0]["crf"]
+        self.assertEqual(crf(), 20)
+        with patch("server.reader.read", side_effect=AssertionError):
+            self.assertEqual(self.reader.load(self.job, self.job / "job.json", {})["crf"], 20)  # not read again
+        write(self.job / "job.json", dict(crf=21))
+        self.assertEqual(crf(), 21)
+        (self.job / "job.json").write_text('{"crf": 22}')  # same place, same length, written just now
+        self.assertEqual(crf(), 22)
+        (self.job / "job.json").write_text('{"crf": 23}')
+        self.assertEqual(crf(), 23)
 
     def test_loss_seen_by_a_person_wins(self):
         title = dict(align="ok", dv=None, vmaf=dict(hmean=99), cropsDone=True, cropsSeen=False, cropsBad=True, target=95)
@@ -112,6 +208,22 @@ class ReaderTests(unittest.TestCase):
         write(self.root / "out.mkv", b"x")
         self.assertEqual(self.reader.snapshot()["titles"][0]["step"], "crops")
 
+    def test_the_rehearsal_of_dolby_vision(self):
+        write(self.job / "job.json", dict(crf=20))
+        write(self.job / "encode.log", b"[10:00] Source x: 3 chunks x 100 frames\n[10:01] Chunk 2/3: frames 100-199\n")  # cut before
+        log = self.job / "lab_runs/a.log"
+        write(log, b"[11:00:00] Dolby Vision rehearsal: reading the metadata of the whole source\n")
+        run = dict(id="a", tool="chain", log="lab_runs/a.log", start=time.time(), code=None, running=True, owned=True)
+        self.runs.records.return_value = [run]
+        active = self.reader.snapshot()["active"][0]
+        self.assertEqual((active["stage"], active["chunk"], active["pct"]), ("rehearse", None, None))
+        write(self.job / "dv_rehearsal/read.json", dict(pct=.25, start=time.time() - 60))
+        active = self.reader.snapshot()["active"][0]
+        self.assertEqual((active["pct"], round(active["eta"])), (.25, 180))
+        write(log, b"[11:03:00] Dolby Vision rehearsal FAILED, nothing was encoded: x\n")
+        self.runs.records.return_value = [dict(run, running=False, code=1)]
+        self.assertIn("l’encode no ha començat", self.reader.snapshot()["alerts"][0]["text"])
+
     def test_a_stopped_encode_is_not_somebody_elses(self):
         write(self.job / "job.json", dict(crf=20))
         write(self.job / "encode.log", b"[10:00] Source x: 3 chunks x 100 frames\n[10:01] Chunk 2/3: frames 100-199\n")
@@ -121,10 +233,18 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(external(self.job))
         write(record, dict(id="a", tool="chain", code=None, stopped=True))
         self.assertFalse(external(self.job))
+        run = dict(id="a", tool="chain", log="lab_runs/a.log", start=1, code=None, stopped=True, running=False, unknown=False)
+        self.runs.records.return_value = [run]
         snap = self.reader.snapshot()
         self.assertFalse(snap["active"])
-        self.assertIn("interromput al chunk 2 de 3", snap["alerts"][0]["text"])
-        self.assertEqual(snap["titles"][0]["cut"], dict(chunk=2, chunks=3))
+        cut = snap["titles"][0]["cut"]
+        self.assertEqual((cut["chunk"], cut["chunks"], cut["left"], cut["secs"], cut["hand"]), (2, 3, 1 - 1 / 3, None, True))
+        self.assertFalse(tried(self.job, 19))
+        write(self.job / "calib_E01/crops/crops_samples_crf19.txt", b"")
+        self.assertEqual((tried(self.job, 19.0), tried(self.job, 20), tried(self.job, None)), (True, False, False))
+        self.assertEqual(cut["at"], (self.job / "encode.log").stat().st_mtime)
+        run["stopped"] = False
+        self.assertFalse(self.reader.snapshot()["titles"][0]["cut"]["hand"])  # the machine went off
         os.utime(record, (10, 10))  # somebody launched it again by hand
         self.assertTrue(external(self.job))
 
@@ -172,7 +292,8 @@ class ReaderTests(unittest.TestCase):
         self.assertFalse(external(self.job))
         snap = self.reader.snapshot()
         self.assertFalse(snap["active"])
-        self.assertIn("encode interromput al chunk 2 de 2", snap["alerts"][0]["text"])
+        self.assertEqual({k: snap["titles"][0]["cut"][k] for k in ("at", "hand", "ep", "missing", "secs")},
+                         dict(at=10, hand=False, ep="E03", missing=10, secs=18000))
         pf = ep / "chunks/progress.txt"
         pf.parent.mkdir()
         pf.write_text("frame=5\nfps=10\nframe=20\nfps=N/A\n")
@@ -182,6 +303,43 @@ class ReaderTests(unittest.TestCase):
         self.assertIsNone(live["eta"])
         self.assertEqual(live["pct"], .6)
         self.assertEqual(live["etaAll"], 18000)
+
+    def test_how_much_is_left_of_an_encode(self):
+        log = b"[10:00] Source x: 24 fps, first frame 0s, 3 chunks x 100 frames\n[10:01] Chunk %d/3: frames 0-1\n"
+        write(self.job / "job.json", dict(crf=20))
+        progress = self.job / "chunks/progress.txt"
+
+        def left(chunk, more=b""):
+            write(self.job / "encode.log", log % chunk + more)
+            write(progress, b"frame=50\nfps=10\n")
+            os.utime(self.job / "encode.log", (10, 10))
+            os.utime(progress, (20, 20))
+            cut = self.reader.snapshot()["titles"][0]["cut"]
+            self.assertEqual(cut["at"], 20)
+            return round(cut["left"], 3), cut["secs"] and round(cut["secs"])
+
+        self.assertEqual(left(1), (1, 30))
+        self.assertEqual(left(2), (.667, 20))  # the chunk where it was starts again
+        self.assertEqual(left(3), (.333, 10))
+        self.assertEqual(left(3, b"[10:09] Joined video\n"), (0, None))
+        write(self.job / "encode_state.json", {})
+        self.assertIsNone(self.reader.snapshot()["titles"][0]["cut"])
+
+    def test_a_series_that_was_cut_between_episodes(self):
+        write(self.job / "series.json", dict(expected=3))
+        write(self.job / "series_summary.json", [dict(ep="E01", hours=1)])
+        log = self.job / "series.log"
+        cut = lambda: self.reader.snapshot()["titles"][0]["cut"]
+        write(log, b"[01:00] E02: verify --full")
+        os.utime(log, (10, 10))
+        self.assertEqual((cut()["ep"], cut()["at"], cut()["missing"], cut()["secs"]), ("E02", 10, 2, 7200))
+        write(log, b"[01:00] E01: verify --full\n[01:09] STOP file found: stopping cleanly")
+        self.assertEqual((cut()["ep"], cut()["hand"]), (None, True))
+        write(log, b"[01:00] E02: STOP, encode failed (see folder)")
+        self.assertIsNone(cut())
+        write(self.job / "series.json", dict(expected=1))
+        write(log, b"[01:00] SERIES DONE")
+        self.assertIsNone(cut())
 
     def test_details(self):
         write(self.job / "job.json", {"crf": 20})

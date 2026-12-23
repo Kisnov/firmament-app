@@ -31,7 +31,7 @@ def step(tool, *args):
 
 
 def save():
-    json.dump(job, open(P("job.json"), "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+    write_json(P("job.json"), job, indent=2, ensure_ascii=False)
 
 
 def sample_roles():
@@ -58,7 +58,8 @@ def dark_compare(minute, crfs, prof):
                            capture_output=True)
         return np.frombuffer(r.stdout, dtype="<u2").reshape(H, W).astype(np.float32)
 
-    files = [(src, "FONT", f"crop={job['crop']},")] + [(e, f"CRF {c:g}", "") for e, c in zip(encs, crfs)]
+    tags = source_tags(src)
+    files = [(src, "FONT", f"{tags and tags + ','}crop={job['crop']},")] + [(e, f"CRF {c:g}", "") for e, c in zip(encs, crfs)]
     font = "fontfile='C\\:/Windows/Fonts/arialbd.ttf'" if os.name == "nt" else "font='Sans\\:bold'"
     lay = {2: "0_0|w0_0", 3: "0_0|w0_0|w0+w1_0", 4: "0_0|w0_0|0_h0|w0_h0"}[len(files)]
     for q in (0.25, 0.5, 0.75):
@@ -76,7 +77,7 @@ def dark_compare(minute, crfs, prof):
                           for i, (_, lab, c) in enumerate(files))
             fc += ";" + "".join(f"[v{i}]" for i in range(len(files))) + f"xstack=inputs={len(files)}:layout={lay},format=rgb24"
             run([FFMPEG, "-hide_banner", "-v", "error", "-y", *(a for f, _, _ in files for a in ("-i", f)),
-                 "-filter_complex", fc, "-frames:v", "1", os.path.join(out, f"min{minute}_{int(q * 100)}pct_{mode}.png")])
+                 "-filter_complex", fc, "-update", "1", "-frames:v", "1", os.path.join(out, f"min{minute}_{int(q * 100)}pct_{mode}.png")])
     return out
 
 

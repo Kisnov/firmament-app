@@ -4,11 +4,37 @@ import threading
 import time
 import traceback
 
-from .base import Busy, Error, ident, read, safe, write
+from .base import Busy, Error, Locked, ident, read, restore, safe, write
 from .runs import require
 
 HEAVY = ("calibrate", "encode", "verify", "series", "crops", "patch", "trim")
 KEEP = 10  # finished rows still shown
+RESUMES = ("encode", "series", "verify", "patch")  # what goes on from where it was, so a person can launch it again
+
+
+def finished(job, action, run):
+    """Whether what a run had to leave is there, and made by it: with its exit code lost, or code 0 of a series that was told to stop, it is all that tells."""
+    def made(name):
+        path = safe(job, job / name)
+        return path.stat().st_mtime if path.is_file() else 0
+
+    since = run.get("start") or 0
+    if action == "series":
+        try:
+            whole = len(read(safe(job, job / "series_summary.json"), [])) >= (read(safe(job, job / "series.json"), {}).get("expected") or 1)
+        except Locked:
+            raise
+        except Error:  # damaged: nothing says that it is whole
+            return False
+        return whole and (run.get("code") == 0 or made("series_summary.json") >= since)
+    check = made("verify_result.json")
+    if action == "verify":  # it leaves its result before the long measure of the whole film
+        return check >= since and ("--full" not in run.get("args", "") or made("vmaf_full.json") >= check)
+    encoded, crops, full = made("encode_state.json"), made("crops/crops.txt"), made("vmaf_full.json")
+    if action == "patch":  # the crops of the new scenes are the last it makes, also when it goes on with a file already joined
+        return 0 < encoded <= check <= made("crops/crops_moments.txt") and check >= since
+    return (0 < encoded <= min(check, crops) and max(check, crops, full) >= since  # the old ones stay while it is encoded again
+            and (run.get("tool") != "auto" or full >= encoded))
 
 
 class Queue:
@@ -18,7 +44,7 @@ class Queue:
     def __init__(self, root, state, runs):
         self.root, self.runs = root, runs
         self.file = safe(state, state / "queue.json")
-        self.data = read(self.file, dict(paused=False, items=[]))
+        self.data = dict(paused=False, items=[]) | restore(self.file, {}, "la cua", runs.lost)
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.why = None
@@ -99,17 +125,22 @@ class Queue:
         self.save([dict(i, **fields) if i["id"] == item["id"] else i for i in self.data["items"]])
 
     def follow(self, item):
-        """How a started item ended. A run whose exit code was lost only says that it is over."""
+        """How a started item ended. One that was cut (the PC went off) is not done, and it waits for a person to go on with it."""
         try:
             job = safe(self.root, self.root / "jobs" / item["name"])
             run = next((r for r in self.runs.records(job) if r["id"] == item["runId"]), {})
+            if run.get("running") or run.get("unknown"):
+                return
+            code, reason = run.get("code"), None
+            state = "stopped" if run.get("stopped") else "failed" if code else "done"
+            if state == "done" and (code is None or item["action"] == "series") and not (
+                    item["action"] in RESUMES and finished(job, item["action"], run)):
+                state = "over" if code is None else "stopped"  # a series ends well too when it is told to stop
         except Error:
             return
-        if run.get("running") or run.get("unknown"):
-            return
-        code = run.get("code")
-        state = "stopped" if run.get("stopped") else "over" if code is None else "failed" if code else "done"
-        self.replace(item, state=state, ended=time.time())
+        if state == "over" and item["action"] in RESUMES:
+            reason = "s’ha tallat a mitges. El pots reprendre des del seu títol."
+        self.replace(item, state=state, ended=time.time(), reason=reason)
 
     def tick(self):
         with self.lock:
@@ -122,6 +153,8 @@ class Queue:
                     job = safe(self.root, self.root / "jobs" / item["name"])
                     body = dict(requestId=item["id"], action=item["action"], options=item["options"])
                     self.replace(item, state="running", runId=self.runs.post(job, "runs", body)["runId"])
+                except Locked as exc:  # an antivirus, a backup: try again soon, and do not hold the others
+                    why = str(exc)
                 except Busy as exc:
                     why = str(exc)
                     break

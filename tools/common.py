@@ -1,5 +1,5 @@
 """Shared paths and helpers for the encode tools. Read-only on sources; all output goes to the job folder."""
-import collections, json, os, subprocess, sys, time, re
+import collections, json, os, shutil, subprocess, sys, time, re
 
 import programs
 
@@ -169,6 +169,51 @@ def run(args, check=True, capture=True, **kw):
     return r
 
 
+def write_json(path, value, **how):
+    """Whole or not at all: a power cut in the middle must not leave half a file under the real name."""
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(value, fh, **{"indent": 1, **how})
+        fh.flush(); os.fsync(fh.fileno())
+    for left in range(50, -1, -1):
+        try:
+            return os.replace(path + ".tmp", path)
+        except PermissionError:   # Windows: somebody is reading it right now
+            if not left:
+                raise
+            time.sleep(0.1)
+
+
+def settle(path):
+    """Wait until the disk really has the file, before a name says that it is finished."""
+    with open(path, "r+b") as fh:
+        os.fsync(fh.fileno())
+
+
+def place(made, out):
+    """Give a finished file its final name, never over another file. made is ours and disappears."""
+    if os.path.lexists(out):
+        raise FileExistsError(f"there is already a file at {out}")
+    try:
+        if os.name == "nt":
+            os.rename(made, out)   # refuses if out exists
+        else:
+            os.link(made, out); os.remove(made)
+        return
+    except FileExistsError:
+        raise
+    except OSError:   # another disk, or one without hard links
+        if os.stat(made).st_dev == os.stat(os.path.dirname(out)).st_dev:
+            os.close(os.open(out, os.O_CREAT | os.O_EXCL))   # take the name first: here rename() would write over anybody's
+            os.replace(made, out)
+            return
+    part = out + ".firmament.part"   # ours alone: what a cut left there is written again
+    with open(made, "rb") as a, open(part, "wb") as b:
+        shutil.copyfileobj(a, b, 1 << 24)
+        b.flush(); os.fsync(b.fileno())
+    place(part, out)
+    os.remove(made)
+
+
 def mkv_json(path):
     """mkvmerge -J (identification) of a file as a dict."""
     return json.loads(run([MKVMERGE, "-J", path]).stdout.lstrip("﻿"))
@@ -199,11 +244,32 @@ def video_info(path):
                 color_transfer=s.get("color_transfer"))
 
 
+def dovi_profile(stream):
+    """Dolby Vision profile of an ffprobe stream, or None."""
+    return next((d.get("dv_profile") for d in stream.get("side_data_list", []) if "DOVI" in d.get("side_data_type", "")), None)
+
+
+def source_tags(path):
+    """Filter that says BT.709 on an HD source that does not say its matrix, or "". Without it FFmpeg 8 takes it for BT.601
+    and changes the colours when the output asks for BT.709; VMAF did not see it because its reference was changed too.
+    An SD source without tags usually is BT.601: there the conversion is right."""
+    s = probe(path, "-select_streams", "v:0", "-show_streams")["streams"][0]
+    unknown = lambda key: s.get(key) in (None, "unknown", "unspecified")
+    if not unknown("color_space") or not unknown("color_transfer") and s["color_transfer"] != "bt709":
+        return ""
+    if (s.get("height") or 0) < 720 and (s.get("width") or 0) < 1280:
+        return ""
+    return "setparams=" + ":".join(f"{name}=bt709" for name, key in (
+        ("colorspace", "color_space"), ("color_primaries", "color_primaries"), ("color_trc", "color_transfer")) if unknown(key))
+
+
 def hdr_info(path):
     """HDR10 static metadata of the first video frame, or None for SDR (no PQ transfer).
     libx265 does not carry Dolby Vision / HDR10+ over by itself: encode.py re-injects the source DV RPU
     (dovi_* below, profile 8.1); HDR10+ is dropped."""
     s = probe(path, "-select_streams", "v:0", "-show_streams")["streams"][0]
+    if dovi_profile(s) == 5:   # its picture is in a colour space of its own (IPT): without its metadata the colours are false
+        raise RuntimeError("Dolby Vision profile 5 source: it has no HDR10 or SDR picture to encode, these tools do not support it")
     if s.get("color_transfer") != "smpte2084":
         if s.get("color_transfer") == "arib-std-b67":
             raise RuntimeError("HLG source: not supported by these tools yet")
@@ -219,8 +285,9 @@ def hdr_info(path):
     xy = {c: (val(f"{c}_x"), val(f"{c}_y")) for c in ("red", "green", "blue", "white_point")}
     lum = (val("max_luminance"), val("min_luminance"))   # cd/m2
     dovi = any("DOVI" in d.get("side_data_type", "") for d in s.get("side_data_list", []))
+    plus = any("2094-40" in k for k in sd)
     return dict(xy=xy, lum=lum, maxcll=int(cll["max_content"]) if cll else 0, maxfall=int(cll["max_average"]) if cll else 0,
-                chroma_loc=s.get("chroma_location") or "left", dovi=dovi)
+                chroma_loc=s.get("chroma_location") or "left", dovi=dovi, hdr10plus=plus)
 
 
 # x265 chromaloc / mkvmerge --chroma-siting for the chroma_location names ffprobe reports
@@ -399,8 +466,10 @@ def vmaf_pairs(dist, ref, crop=None, ss=None, t=None, ref_ss=None, log="vmaf.jso
     if t is not None: a += ["-t", fmt(t)]
     a += ["-i", ref]
     c = f"crop={crop}," if crop else ""
-    lav = (f"[0:v]format=yuv420p10le,setpts=N/(FRAME_RATE*TB)[d];"
-           f"[1:v]{c}format=yuv420p10le,setpts=N/(FRAME_RATE*TB)[r];"
+    tags = source_tags(ref)
+    # one time base for both: with each file's own, the same N rounds to different times and frames pair one off
+    lav = (f"[0:v]format=yuv420p10le,settb=1/1000,setpts=N*40[d];"
+           f"[1:v]{tags and tags + ','}{c}format=yuv420p10le,settb=1/1000,setpts=N*40[r];"
            f"[d][r]libvmaf=n_threads={threads}:log_fmt=json:log_path={log}")
     run(a + ["-lavfi", lav, "-an", "-sn", "-f", "null", "-"])
     d = json.load(open(log, encoding="utf-8"))
@@ -409,6 +478,12 @@ def vmaf_pairs(dist, ref, crop=None, ss=None, t=None, ref_ss=None, log="vmaf.jso
     hm = len(v) / sum(1.0 / (x + 1) for x in v) - 1 if v else 0   # same definition as libvmaf pool=harmonic_mean
     return dict(frames=len(v), hmean=hm, mean=sum(v) / len(v) if v else 0, p1=s[len(s) // 100] if v else 0,
                 min=s[0] if v else 0, per_frame=v)
+
+
+def vmaf_note(width, hdr):
+    """What a VMAF number does not say by itself here. Empty for an SDR picture up to 1080p."""
+    why = [*(["the model is the 1080p one"] if width > 2560 else []), *(["it runs on PQ values, not made for HDR"] if hdr else [])]
+    return f"NOTE: VMAF on this picture compares encodes of the same source, it is not an absolute mark ({'; '.join(why)})" if why else ""
 
 
 def ssimu2(dist, ref, crop=None, window=120):

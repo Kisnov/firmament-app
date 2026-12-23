@@ -41,6 +41,6 @@ export function retoc({ title: t, detail: d, ep, app }, scenes, one = null) {
     scenes.length ? h('fieldset', h('legend', 'Escenes fluixes'), h('div.list', scenes.map((m, i) => h('label.flag', ticks[i], h('span', m.t == null ? `Frame ${num(m.frame)}` : clock(m.t)), h('b', { style: { color: heat(m.vmaf) } }, num(m.vmaf, 1)))))) : null,
     fps ? h('fieldset', h('legend', scenes.length ? 'I un altre tros, si vols' : 'Quin tros'), h('div.span', h('label', 'De', from), h('label', 'A', to))) : null,
     h('label.crf', h('span', 'CRF dels trossos', base != null ? h('small', `la resta és a ${num(base, base % 1 ? 1 : 0)}`) : null), crf),
-    why, h('div.actions', go, h('button.btn', { type: 'button', onclick: () => box.close() }, 'Deixa-ho com està'))));
+    why, h('div.actions', go, h('button.btn', { type: 'button', onclick: () => box.close() }, 'Ara no'))));
   mark();
 }

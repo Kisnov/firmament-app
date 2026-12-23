@@ -20,14 +20,16 @@ export const act = (fn, done, app, next) => async e => {
   try { await fn(); if (done) notice(done); await app.refresh(); } catch (x) { notice(x.message, 12000); if (b) b.disabled = false; }
   if (had) (b.isConnected && !b.disabled ? b : to && document.querySelector(`#sheet :is(${to})`))?.focus({ preventScroll: true });
 };
-/** Starts a run now, or puts it in the queue when the machine is taken. */
-export const go = (t, action, options, app) => {
+const going = new Set();
+/** Starts a run now, or puts it in the queue when the machine is taken. A second click meanwhile is the same one. */
+export const go = async (t, action, options, app) => {
+  const key = t.id + action; if (going.has(key)) return; going.add(key);
   const wait = !light(action, options) && line(app.snap);
-  return act(() => wait ? post(`/titles/${id(t.id)}/queue`, { requestId: crypto.randomUUID(), action, options }) : run(t.id, action, options), `${toolName(action)}: ${wait ? 'a la cua.' : 'en marxa.'}`, app)();
+  try { await act(() => wait ? post(`/titles/${id(t.id)}/queue`, { requestId: crypto.randomUUID(), action, options }) : run(t.id, action, options), `${toolName(action)}: ${wait ? 'a la cua.' : 'en marxa.'}`, app)(); } finally { going.delete(key); }
 };
 
 // ---- queue ----
-const what = (i, t) => ({ calibrate: i.options.crfs ? `Calibratge ${i.options.crfs.length > 1 ? 'dels' : 'del'} CRF ${i.options.crfs.map(crfText).join(', ').replace(/, ([^,]+)$/, ' i $1')}` : 'Calibratge', encode: `Encode${t?.crf != null ? ` amb CRF ${crfText(t.crf)}` : ''}${i.work ? ` (uns ${span(i.work)})` : ''}, verificació i crops`, series: `La sèrie${t?.crf != null ? ` amb CRF ${crfText(t.crf)}` : ''}`, verify: 'Verificació', patch: 'Retoc, verificació i crops', trim: 'Tall i comprovació de les unions', crops: 'Crops dels episodis que falten' })[i.action] ?? toolName(i.action);
+const what = (i, t) => ({ calibrate: i.options.crfs ? `Calibratge ${i.options.crfs.length > 1 ? 'dels' : 'del'} CRF ${i.options.crfs.map(crfText).join(', ').replace(/, ([^,]+)$/, ' i $1')}` : 'Calibratge', encode: `Encode${t?.crf != null ? ` amb CRF ${crfText(t.crf)}` : ''}${i.work ? ` (${span(i.work)})` : ''}, verificació i crops`, series: `La sèrie${t?.crf != null ? ` amb CRF ${crfText(t.crf)}` : ''}`, verify: 'Verificació', patch: 'Retoc, verificació i crops', trim: 'Tall i comprovació de les unions', crops: 'Crops dels episodis que falten' })[i.action] ?? toolName(i.action);
 export const queued = (s, t) => { const n = waiting(s).findIndex(i => i.titleId === t.id); return n < 0 ? null : { n, item: waiting(s)[n] }; };
 /** Its place in the line, as it is said under its name in the sky. */
 export const turnOf = (s, t) => { const q = queued(s, t); return q && `${q.n + 1}${['r', 'n', 'r', 't'][q.n] ?? 'è'} de la cua`; };
@@ -43,7 +45,7 @@ export function queuedLine(s, t, app) {
 }
 const ICON = { done: 'ok', failed: 'bad', stopped: 'warn', over: 'idle' };
 function ended(i, t) {
-  const end = i.state === 'failed' ? (i.reason ? `no ha començat. ${i.reason}` : 'ha fallat.') : i.state === 'stopped' ? 'aturat a mà.' : i.state === 'over' ? 'ja no corre. Mira com ha quedat.' : 'fet.';
+  const end = i.state === 'failed' ? (i.reason ? `no ha començat. ${i.reason}` : 'ha fallat.') : i.state === 'stopped' ? 'aturat a mà.' : i.state === 'over' ? i.reason ?? 'ja no corre. Mira com ha quedat.' : 'fet.';
   const v = i.state === 'done' && i.action === 'encode' && t?.verdict && t.verdict.state !== 'pending' ? ` ${VERDICT[t.verdict.state][1]}.` : '';
   return h('li', state(ICON[i.state], [h('a', { href: link(i.titleId) }, i.name), `. ${toolName(i.action)}: ${end}${v} `, h('span.muted.small', day(i.ended))]));
 }
@@ -94,7 +96,7 @@ export const arrivals = s => s.nas.arrived.map(a => ({
 export function nasOf(t, s, app) {
   const v = t.verdict?.state, n = t.nas, share = s.nas.state !== 'off', c = s.nas.copy, send = accept => act(() => post(`/titles/${id(t.id)}/send`, accept ? { accept } : {}), 'Sortirà cap al NAS.', app);
   if (t.gone && !n) return null;
-  const force = async e => { if (await ask('El portes al NAS igualment?', `${n?.reason ? `L’avís diu: «${n.reason}» ` : v === 'review' ? `El veredicte encara és «Revisar». ` : ''}Des d’allà eMuwarr te’l pot proposar per pujar.`, 'Porta’l al NAS')) send(true)(e); };
+  const force = async e => { if (await ask('El portes al NAS igualment?', `${n?.reason ? `L’avís diu: «${n.reason}» ` : v === 'review' ? `El veredicte encara és «Revisar». ` : ''}Des d’allà el poden agafar altres programes.`, 'Porta’l al NAS')) send(true)(e); };
   const body = n?.state === 'done' ? h('p', state('ok', `És al NAS des del ${day(n.at)}.`)) : n?.state === 'copying' && c?.what === 'out' && c.name === t.name ? copying(c, s)
     : n && n.state !== 'failed' ? h('div', h('p', state('idle', s.nas.paused ? 'Sortirà cap al NAS quan reprenguis les còpies.' : s.nas.state === 'away' ? 'Sortirà cap al NAS quan torni a respondre.' : 'Sortirà cap al NAS de seguida.')),
       s.nas.paused || s.nas.state !== 'away' ? null : h('p.muted.small.under', `${s.nas.seen ? `Última resposta: ${day(s.nas.seen)}. ` : ''}Hi torno a provar cada mig minut.`),
@@ -120,8 +122,8 @@ export function nas(app) {
   return [h('h1', 'Carpeta del NAS'), h('p.muted', 'Hi deixes el que vols encodar i hi trobes el que ja es pot publicar.'),
     h('form.one-field', { onsubmit: e => { e.preventDefault(); put({ share: field.value.trim() || null })(); } }, h('label', h('span', 'Camí de la carpeta que té a dins «per-fer» i «fets»'), field), save), conn, now,
     h('h2', 'Com funciona'), h('ul.dirs',
-      dir('per-fer\\film', 'Una pel·lícula per encodar', 'Deixa-hi el MKV. Quan ja és sencer es copia a la carpeta entrada d’aquest ordinador, i surt a «Pendent de tu».', 'La carpeta diu el perfil que es proposarà: film, anim2d o anim3d. Els altres es trien a les decisions.'),
-      dir('per-fer\\anim2d\\Sèrie', 'Una sèrie per encodar', 'Una carpeta amb els episodis. Quan és sencera es copia, i surt a «Pendent de tu» per preparar-la.'),
+      dir('per-fer\\film', 'Una pel·lícula per encodar', 'Deixa-hi el MKV. Quan ja és sencer es copia a la carpeta entrada d’aquest ordinador, i surt a «Et toca a tu».', 'La carpeta diu el perfil que es proposarà: film, anim2d o anim3d. Els altres es trien a les decisions.'),
+      dir('per-fer\\anim2d\\Sèrie', 'Una sèrie per encodar', 'Una carpeta amb els episodis. Quan és sencera es copia, i surt a «Et toca a tu» per preparar-la.'),
       dir('fets\\movies', 'Les pel·lícules acabades', 'Hi van automàticament les que han entrat per aquí, quan el veredicte és «Publicable» i les pistes són les que vas decidir. Les altres, si ho demanes des de la seva pàgina.'),
       dir('fets\\tv', 'Les sèries acabades', 'Quan ho demanes des de la pàgina de la sèrie.')),
     h('p.muted', 'Al NAS no s’hi esborra, mou ni sobreescriu cap fitxer teu. El que surt es torna a llegir sencer i es compara amb l’original abans de posar-li el nom definitiu.'),

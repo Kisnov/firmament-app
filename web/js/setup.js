@@ -20,9 +20,10 @@ function draw(s) {
   if (text === last) return;                                   // do not take the focus away for nothing
   if (!last) folder.value = s.folder;
   last = text;
+  if (s.open) { $('lead').textContent = 'Els programes que fa servir Firmament.'; $('place').hidden = true; $('go').textContent = 'Torna al cel'; }
   $('programs').replaceChildren(...s.programs.map(p => row(p, s)));
   const left = s.programs.filter(p => p.needed && !p.ok).map(p => p.name);
-  $('go').disabled = busy || left.length > 0;
+  $('go').disabled = busy || (!s.open && left.length > 0);
   $('why').textContent = left.length ? `Falta ${left.join(' i ')}.` : '';
   $('error').textContent = failed || s.error || ''; $('error').hidden = !(failed || s.error);
 }
@@ -30,6 +31,7 @@ let now;
 async function read() { try { draw(now = await get('/setup')); } catch (e) { if (!now) { failed = e.message; } } }
 $('form').onsubmit = async ev => {
   ev.preventDefault(); if ($('go').disabled) return;
+  if (now.open) { location.href = '/'; return; }
   busy = true; failed = ''; draw(now);
   try { await post('/setup', { folder: folder.value }); location.reload(); } catch (e) { busy = false; failed = e.message; draw(now); }
 };

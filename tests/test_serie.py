@@ -44,13 +44,19 @@ class SerieTests(unittest.TestCase):
         serie.known.cache_clear()
         self.job = self.root / "jobs" / "La marea (2024)"
         self.new = dict(sourceId=ident(self.folder / SHOW.format("S01E01", "S01E01")), season="S01", name=self.job.name, output="La marea S01",
-                        sample=SHOW.format("S01E02", "S01E02"), rename=[["[Remux-1080p][x264]-ABC", "[Bluray-1080p][x265 10bit]-Ryodan"]])
+                        sample=SHOW.format("S01E02", "S01E02"), rename=[["[Remux-1080p][x264]-ABC", "[Bluray-1080p][x265 10bit]-GRUP"]])
 
     def add(self, ep, meta, name=SHOW):
         path = self.folder / name.format(ep, ep)
         path.touch()
         self.files[path.name] = meta
         return path
+
+    def test_the_mark_of_an_encoder(self):
+        self.assertIsNone(serie.made([("E1", dict(made=None)), ("E2", {})]))
+        old, new = dict(made=dict(encoder="x264", crf=18)), dict(made=dict(encoder="x264", crf=20))
+        self.assertEqual(serie.made([("E1", old), ("E2", {}), ("E3", old)]), dict(encoder="x264", crf=18, eps=["E1", "E3"]))
+        self.assertEqual(serie.made([("E1", old), ("E2", new)]), dict(encoder="x264", crf=None, eps=["E1", "E2"]))
 
     def config(self):
         return read(self.job / "series.json")
@@ -92,7 +98,7 @@ class SerieTests(unittest.TestCase):
         self.assertEqual((data["pattern"], data["expected"], data["job"]), ("*S01E*.mkv", 4, {}))
         rows = serie.plan(self.root, self.job, data)
         self.assertEqual(rows[-1][0], "S01E10")
-        self.assertEqual(rows[-1][2], self.root / "sortida/La marea S01/La marea (2024) - S01E10 - Títol S01E10 [Bluray-1080p][x265 10bit]-Ryodan.mkv")
+        self.assertEqual(rows[-1][2], self.root / "sortida/La marea S01/La marea (2024) - S01E10 - Títol S01E10 [Bluray-1080p][x265 10bit]-GRUP.mkv")
         with self.assertRaises(Error):
             serie.create(self.root, self.new)
 

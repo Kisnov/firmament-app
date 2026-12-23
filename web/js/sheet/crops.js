@@ -1,38 +1,39 @@
 // Crops viewer. crops.py writes one PNG per frame: source | encode | difference x48, side by side.
-import { h, num, clock } from '../ui.js';
+import { h, num, pct, clock, state } from '../ui.js';
 
 const MODES = [['curtain', 'Cortina'], ['side', 'Costat a costat'], ['flip', 'Alterna'], ['diff', 'Diferència']];
 const NAME = ['Font', 'Encode', 'Diferència ×48'];
 const dpr = () => devicePixelRatio || 1;
+const part = m => pct(m / 1023, 2);                                  // of the whole range of a pixel
 let mode = 'curtain';
 
 export class Crops {
   constructor(el, app) {
     this.el = el; this.app = app; this.z = 1; this.x = this.y = 0; this.cut = .5; this.flip = 0;
-    new ResizeObserver(() => !el.hidden && this.fit()).observe(el);
+    new ResizeObserver(() => !el.hidden && this.fit()).observe(el); this.room = new ResizeObserver(() => this.w && this.place());
   }
-  close() { this.el.hidden = true; this.el.replaceChildren(); this.set = null; }
+  close() { this.el.hidden = true; this.el.replaceChildren(); this.set = this.shown = null; }
 
   /** job: what a yes means here, {label, done, no, yes()} or null when there is nothing left to confirm. */
   show(title, set, n, go, job) {
     this.items = set.items; this.n = Math.max(0, Math.min(n, set.items.length - 1)); this.go = go; this.job = job;
-    const id = title.id + set.dir + set.ranking; if (this.set !== id) { this.set = id; this.viewed = new Set(); this.w = null; this.moved = false; this.shell(title, set); }
-    const fresh = this.el.hidden; this.el.hidden = false; this.item(); if (fresh) this.view.focus({ preventScroll: true });
+    const id = title.id + set.dir + set.ranking, url = this.items[this.n].url; if (this.set !== id) { this.set = id; this.viewed = new Set(); this.w = null; this.moved = false; this.shell(title, set); }
+    const fresh = this.el.hidden; this.el.hidden = false; if (fresh) { mode = 'curtain'; this.cut = .5; } if (fresh || this.shown !== url) { this.shown = url; this.item(); } else this.gate(); if (fresh) this.view.focus({ preventScroll: true });
   }
   shell(title, set) {
     const crf = /crf(\d+(?:\.\d+)?)/.exec(set.ranking)?.[1], ep = /episodes\/([^/]+)/.exec(set.dir)?.[1], top = Math.max(...this.items.map(i => i.m));
     this.modes = h('div.seg', { role: 'group', 'aria-label': 'Manera de comparar' }, MODES.map(([k, t], i) => h('button', { 'data-m': k, title: `Tecla ${i + 1}`, onclick: () => mode === 'flip' && k === 'flip' ? this.swap() : this.setMode(k) }, t)));
     this.zooms = h('div.seg', { role: 'group', 'aria-label': 'Ampliació' }, [[1, '100 %'], [2, '200 %'], [0, 'Encaixa']].map(([k, t]) => h('button', { 'data-z': k, onclick: () => k ? this.zoomTo(k / dpr()) : this.fit(true) }, t)));
-    this.view = h('div.view', { tabindex: 0, 'aria-label': 'Comparació. Fletxes per canviar de crop, roda per ampliar.' });
-    this.info = h('p', { 'aria-live': 'polite' }); this.zoomText = h('p.muted.small');
-    this.strip = h('div.strip', this.items.map((it, i) => h('button', { onclick: () => this.go(i), 'aria-label': `Crop ${i + 1}${it.level === 'dark' ? ', fosc' : ''}` }, h('div', { style: { 'background-image': `url("${it.url}")`, 'background-position': '50% 50%' } }), h('i', { style: { width: it.m / top * 100 + '%' } }), h('span', num(it.m, 2), it.level === 'dark' ? h('b', 'fosc') : null))));
+    this.view = h('div.view', { tabindex: 0, role: 'group', 'aria-label': 'Comparació. Fletxes per canviar de crop, més i menys per ampliar, Maj i fletxes per moure la imatge ampliada.' });
+    this.info = h('p', { 'aria-live': 'polite' }); this.zoomText = h('p.muted.small'); this.link = h('p.small'); this.now = h('span.zoomed'); this.ep = ep; this.room.disconnect(); this.room.observe(this.view);
+    this.strip = h('div.strip', this.items.map((it, i) => h('button', { onclick: () => this.go(i), 'aria-label': `Crop ${i + 1}, diferència ${part(it.m)}${it.level === 'dark' ? ', fosc' : ''}` }, h('div', { style: { 'background-image': `url("${it.url}")`, 'background-position': '50% 50%' } }), h('i', { style: { width: it.m / top * 100 + '%' } }), h('span', h('b', i + 1), it.level === 'dark' ? h('em', 'fosc') : null, part(it.m)))));
     this.end = h('div.end'); this.hint = h('p.hint', { hidden: true }, 'Espai o clic: canvia entre font i encode');
     const arrow = (d, t, path) => h('button.arrow.' + (d < 0 ? 'prev' : 'next'), { 'aria-label': t, title: t, onclick: () => this.turn(d) }, h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: path, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })));
     this.arrows = [arrow(-1, 'Crop anterior', 'M10 3L5 8l5 5'), arrow(1, 'Crop següent', 'M6 3l5 5-5 5')];
     this.el.replaceChildren(
-      h('header', h('h2', title.name, h('small', ep ? `${ep}, encode sencer` : crf ? `Mostres amb CRF ${crf.replace('.', ',')}` : 'Encode sencer')), this.modes, this.zooms, h('button.btn', { 'aria-label': 'Com es comparen', title: 'Com es comparen (?)', onclick: () => this.app.help() }, '?'), h('button.btn', { onclick: () => this.app.up() }, 'Tanca')),
-      h('div.frame', this.view, this.arrows, this.hint), h('footer', h('div.about', this.info, this.zoomText), h('div.reel', this.strip), this.end));
-    this.strip.onscroll = () => this.edges();
+      h('header', h('h2', title.name, h('small', ep ? `${ep}, encode sencer` : crf ? `Mostres amb CRF ${crf.replace('.', ',')}` : 'Encode sencer')), this.modes, h('div.zoom', this.now, this.zooms), h('button.btn', { 'aria-label': 'Com es comparen', title: 'Com es comparen (?)', onclick: () => this.app.help() }, '?'), h('button.btn', { onclick: () => this.app.up() }, 'Tanca')),
+      h('div.frame', this.view, this.arrows, this.hint), h('footer', h('div.about', this.info, this.link, this.zoomText), h('div.reel', this.strip), this.end));
+    this.strip.onscroll = () => this.edges(); this.strip.addEventListener('wheel', e => { if (!e.deltaX && !e.shiftKey) { e.preventDefault(); this.strip.scrollLeft += e.deltaY; } }, { passive: false });
     this.bind(); this.gate();
   }
   swap() { this.flip ^= 1; this.build(); }
@@ -41,8 +42,10 @@ export class Crops {
   turn(d) { const n = this.n + d; if (n >= 0 && n < this.items.length) this.go(n); }
   item() {
     const it = this.items[this.n]; this.flip = 0;
-    this.info.textContent = `Crop ${this.n + 1} de ${this.items.length}${it.minute != null ? `, minut ${clock(it.minute * 60).replace(/:00$/, '')}` : ''}. Diferència ${num(it.m, 2)} de 1.023 nivells${it.level === 'dark' ? ', zona fosca' : ''}.`;
-    [...this.strip.children].forEach((b, i) => { b.setAttribute('aria-current', String(i === this.n)); if (i === this.n) b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); });
+    const href = it.minute != null && this.app.watch(this.ep, it.minute * 60);
+    this.info.replaceChildren(h('b', { title: 'Comencen pel que difereix més' }, `Crop ${this.n + 1} de ${this.items.length}`), h('span', `Diferència mitjana: ${part(it.m)}${it.level === 'dark' ? ', zona fosca' : ''}`));
+    this.link.replaceChildren(...(it.minute == null ? [] : [Number.isInteger(it.minute) ? `Minut ${it.minute}. ` : `Moment ${clock(it.minute * 60)}. `, href ? h('a.quiet', { href }, 'Mira’l en moviment') : ''].filter(Boolean)));
+    [...this.strip.children].forEach((b, i) => { b.setAttribute('aria-current', String(i === this.n)); if (i === this.n) { const s = this.strip, x = b.offsetLeft - s.firstChild.offsetLeft; s.scrollLeft = Math.min(x, Math.max(s.scrollLeft, x + b.offsetWidth - s.clientWidth)); } });      // not scrollIntoView: it would move the page too
     const img = new Image(), want = it.url; img.src = want;
     img.onload = () => { if (this.items[this.n].url !== want) return; const first = this.w !== img.naturalWidth / 3; this.w = img.naturalWidth / 3; this.h = img.naturalHeight; this.src = want; this.build(); this.viewed.add(this.n); this.gate(); if (first || !this.moved) this.whole(); };
     img.onerror = () => this.view.replaceChildren(h('p', { style: { padding: '24px' } }, 'No s’ha pogut obrir aquest crop. Potser la carpeta s’ha reciclat.'));
@@ -51,11 +54,13 @@ export class Crops {
   }
   /** Looking is the gate, so it counts pictures really shown: the four that differ most. */
   gate() {
+    const had = [...this.end.querySelectorAll('button')].indexOf(document.activeElement), once = f => async () => { if (this.busy) return; this.busy = true; try { await f(); } finally { this.busy = false; } };      // a second click must not answer twice
     const need = Math.min(4, this.items.length), left = Array.from({ length: need }, (_, i) => i).filter(i => !this.viewed.has(i)), j = this.job;
     [...this.strip.children].forEach((b, i) => { b.classList.toggle('viewed', this.viewed.has(i)); b.classList.toggle('need', !!j?.yes && i < need && !this.viewed.has(i)); });
-    this.end.replaceChildren(...(!j ? [h('p.muted.small', 'Ja els vas donar per bons.')] : j.note ? [h('p.muted.small', j.note), j.no ? h('button.quiet.small', { onclick: j.no }, 'Ara hi veig pèrdua') : null].filter(Boolean) : [
-      h('div.answers', h('button.btn' + (left.length ? '' : '.main'), { disabled: left.length > 0, onclick: j.yes }, j.label), j.lost ? h('p.small.state-lost', 'Hi vas veure pèrdua.') : h('button.btn', { onclick: j.no }, 'Hi veig pèrdua')),
+    this.end.replaceChildren(...(!j ? [h('p.small', state('ok', 'Ja els vas donar per bons.'))] : j.note ? [h('p.small', j.no ? state('ok', j.note) : j.note), j.no ? h('button.btn', { onclick: once(j.no) }, 'Ara hi veig pèrdua') : null].filter(Boolean) : [
+      h('div.answers', h('button.btn' + (left.length ? '' : '.main'), { disabled: left.length > 0, onclick: once(j.yes) }, j.label), j.lost ? h('p.small.state-lost', 'Hi vas veure pèrdua.') : h('button.btn', { onclick: once(j.no) }, 'Hi veig pèrdua')),
       h('p.muted.small', left.length ? `Mira primer els marcats: ${num(need - left.length)} de ${num(need)} vistos.` : 'Ja has vist els que més difereixen.')]));
+    if (had >= 0) { const b = this.end.querySelectorAll('button')[had]; (b && !b.disabled ? b : this.view).focus({ preventScroll: true }); }
   }
   setMode(m) {                                        // same spot of the picture, same zoom: only the way to compare changes
     const [W, H] = this.area(), u = (W / 2 - this.x) / this.z, v = (H / 2 - this.y) / this.z; mode = m; const [w2, h2] = this.area(); this.x = w2 / 2 - u * this.z; this.y = h2 / 2 - v * this.z; this.build();
@@ -75,43 +80,53 @@ export class Crops {
   area() { const w = this.view.clientWidth, hh = this.view.clientHeight; return mode === 'side' ? (w > hh ? [w / 2, hh] : [w, hh / 2]) : [w, hh]; }
   centre(z) { const [W, H] = this.area(); this.z = z; this.x = (W - this.w * z) / 2; this.y = (H - this.h * z) / 2; }
   /** Opens at whole screen pixels per picture pixel: anything between invents or hides grain. */
-  whole() { const [W, H] = this.area(); this.centre(Math.max(1, Math.min(2, Math.floor(Math.min(W / this.w, H / this.h) * dpr()))) / dpr()); this.moved = false; this.place(); }
-  fit(reset) { if (!this.w) return; if (!reset) return this.moved ? this.place() : this.whole(); const [W, H] = this.area(); this.centre(Math.min(W / this.w, H / this.h)); this.moved = true; this.place(); }
+  whole() { const [W, H] = this.area(); this.centre(Math.max(1, Math.min(2, Math.floor(Math.min(W / this.w, H / this.h) * dpr()))) / dpr()); this.moved = this.fitted = false; this.place(); }
+  fit(reset) { if (!this.w) return; if (!reset) return this.moved ? this.place() : this.whole(); const [W, H] = this.area(); this.centre(Math.min(W / this.w, H / this.h)); this.moved = this.fitted = true; this.place(); }
   zoomTo(z, cx, cy) {
     const [W, H] = this.area(); cx ??= W / 2; cy ??= H / 2; z = Math.min(16, Math.max(.2, z));
-    this.x = cx - (cx - this.x) * z / this.z; this.y = cy - (cy - this.y) * z / this.z; this.z = z; this.moved = true; this.place();
+    this.x = cx - (cx - this.x) * z / this.z; this.y = cy - (cy - this.y) * z / this.z; this.z = z; this.moved = true; this.fitted = false; this.place();
   }
+  /** What is seen of the picture in one pane: left, top, right, bottom. */
+  seen() { const [W, H] = this.area(); return [Math.max(0, this.x), Math.max(0, this.y), Math.min(W, this.x + this.w * this.z), Math.min(H, this.y + this.h * this.z)]; }
+  inside() { const [W, H] = this.area(); return this.x >= -1 && this.y >= -1 && this.x + this.w * this.z <= W + 1 && this.y + this.h * this.z <= H + 1; }
+  cutAt(clientX) { const [l, , r] = this.seen(); this.cut = Math.min(1, Math.max(0, (clientX - this.view.getBoundingClientRect().left - l) / (r - l || 1))); this.place(); }
   place() {
-    if (!this.panes) return; const [W, H] = this.area(), VW = this.view.clientWidth, tall = mode === 'side' && VW <= this.view.clientHeight;
+    if (!this.panes) return; const [W, H] = this.area(), VW = this.view.clientWidth, tall = mode === 'side' && VW <= this.view.clientHeight, [l, t, r, b] = this.seen(), bar = l + this.cut * (r - l);
     this.panes.forEach((p, i) => {
-      Object.assign(p.el.style, mode === 'side' ? { left: tall ? 0 : i * W + 'px', top: tall ? i * H + 'px' : 0, width: W + 'px', height: H + 'px', right: 'auto', bottom: 'auto' } : { clipPath: mode === 'curtain' && i ? `inset(0 0 0 ${this.cut * 100}%)` : '' });
+      Object.assign(p.el.style, mode === 'side' ? { left: tall ? 0 : i * W + 'px', top: tall ? i * H + 'px' : 0, width: W + 'px', height: H + 'px', right: 'auto', bottom: 'auto' } : { clipPath: mode === 'curtain' && i ? `inset(0 0 0 ${bar}px)` : '' });
+      Object.assign(p.el.lastChild.style, { top: (t >= 40 ? t - 34 : t + 8) + 'px', ...(mode === 'curtain' && i ? { left: 'auto', right: W - r + (t >= 40 ? 0 : 8) + 'px' } : { left: l + (t >= 40 ? 0 : 8) + 'px', right: 'auto' }) });      // over the picture's corner, outside it when there is room
       Object.assign(p.box.style, { left: this.x + 'px', top: this.y + 'px', width: this.w * this.z + 'px', height: this.h * this.z + 'px' });
       Object.assign(p.img.style, { left: -p.k * this.w * this.z + 'px', width: this.w * 3 * this.z + 'px', imageRendering: this.z * dpr() >= 2 || Number.isInteger(this.z * dpr()) ? 'pixelated' : 'auto' });
     });
-    if (this.curtain) { this.curtain.style.left = this.cut * 100 + '%'; this.curtain.setAttribute('aria-valuenow', Math.round(this.cut * 100)); }
-    const px = this.z * dpr(); this.zoomText.textContent = px === 1 || px === 2 ? '' : `Ampliació ${num(px * 100)} %${Number.isInteger(px) ? '' : ', reescalat per la pantalla'}`;
-    for (const b of this.zooms.children) b.setAttribute('aria-pressed', String(+b.dataset.z === px));
+    if (this.curtain) { Object.assign(this.curtain.style, { left: bar + 'px', top: t + 'px', height: Math.max(0, b - t) + 'px' }); this.curtain.classList.toggle('low', H - b >= 44); this.curtain.setAttribute('aria-valuenow', Math.round(this.cut * 100)); }
+    const px = this.z * dpr(); const how = this.inside() ? mode === 'curtain' ? 'Arrossega la barra o clica on la vols.' : '' : mode === 'curtain' ? 'Arrossega la imatge per moure-la, i la barra per la rodona groga.' : 'Arrossega la imatge per moure-la.';
+    this.zoomText.textContent = [Number.isInteger(px) ? '' : 'Imatge reescalada per la pantalla.', how].filter(Boolean).join(' ');
+    for (const b of this.zooms.children) b.setAttribute('aria-pressed', String(+b.dataset.z ? !this.fitted && +b.dataset.z === px : !!this.fitted));
+    this.now.textContent = !this.fitted && (px === 1 || px === 2) ? '' : `${num(px * 100)} %`;
+    const off = (free, w = 46) => Math.max(12, free - w - 18) + 'px'; this.arrows[0].style.left = off(mode === 'side' ? 0 : l); this.arrows[1].style.right = off(mode === 'side' ? 0 : W - r);      // beside the picture, not at the edge of the window
   }
   bind() {
     const v = this.view, pts = new Map(); let mover = null, moved = 0;
     const at = e => { const r = v.getBoundingClientRect(), [W, H] = this.area(); return [(e.clientX - r.left) % (W || 1), (e.clientY - r.top) % (H || 1)]; };
-    v.addEventListener('pointerdown', e => { v.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = pts.size > 1 ? 99 : 0; mover = e.target === this.curtain ? 'cut' : 'pan'; });
+    v.addEventListener('pointerdown', e => { v.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); moved = pts.size > 1 ? 99 : 0; mover = e.target === this.curtain || (mode === 'curtain' && this.inside()) ? 'cut' : 'pan'; });      // nothing to pan when it all fits: anywhere moves the bar
     v.addEventListener('pointermove', e => {
       const p = pts.get(e.pointerId); if (!p) return; moved += Math.abs(e.clientX - p[0]) + Math.abs(e.clientY - p[1]);
-      if (mover === 'cut') { const r = v.getBoundingClientRect(); this.cut = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); return this.place(); }
+      if (mover === 'cut' && pts.size < 2) return this.cutAt(e.clientX);
       if (pts.size === 2) {
         const o = [...pts].find(([k]) => k !== e.pointerId)[1], d0 = Math.hypot(p[0] - o[0], p[1] - o[1]), d1 = Math.hypot(e.clientX - o[0], e.clientY - o[1]);
         this.zoomTo(this.z * d1 / (d0 || 1), ...at(e));
       } else { this.x += e.clientX - p[0]; this.y += e.clientY - p[1]; this.moved = true; this.place(); }
       pts.set(e.pointerId, [e.clientX, e.clientY]);
     });
-    for (const t of ['pointerup', 'pointercancel']) v.addEventListener(t, e => { if (pts.delete(e.pointerId) && t === 'pointerup' && moved < 4 && mode === 'flip' && !pts.size) this.swap(); });
+    for (const t of ['pointerup', 'pointercancel']) v.addEventListener(t, e => { if (pts.size > 1) mover = 'pan'; if (pts.delete(e.pointerId) && t === 'pointerup' && moved < 4 && !pts.size) { if (mode === 'flip') this.swap(); else if (mode === 'curtain') this.cutAt(e.clientX); } });
     v.addEventListener('wheel', e => { e.preventDefault(); this.zoomTo(this.z * Math.exp(-e.deltaY * .0016), ...at(e)); }, { passive: false });
     v.addEventListener('dblclick', () => mode !== 'flip' && this.fit(true));
   }
   key(e) {
-    const step = e.target === this.curtain && (e.key === 'ArrowLeft' ? -.05 : e.key === 'ArrowRight' ? .05 : 0);
+    const pan = e.shiftKey && e.target !== this.curtain && !this.inside() && { ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] }[e.key], step = e.target === this.curtain && (e.key === 'ArrowLeft' ? -.02 : e.key === 'ArrowRight' ? .02 : 0) * (e.shiftKey ? 5 : 1);
     if (step) { this.cut = Math.min(1, Math.max(0, this.cut + step)); this.place(); }
+    else if (pan) { this.x += pan[0]; this.y += pan[1]; this.moved = true; this.place(); }
+    else if (e.key === '+' || e.key === '-') this.zoomTo(this.z * (e.key === '+' ? 1.25 : .8));
     else if (e.key === 'ArrowRight' || e.key === 'j') this.turn(1);
     else if (e.key === 'ArrowLeft' || e.key === 'k') this.turn(-1);
     else if (e.key >= '1' && e.key <= '4') this.setMode(MODES[e.key - 1][0]);

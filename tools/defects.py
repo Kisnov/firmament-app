@@ -28,6 +28,8 @@ def check_tags(s):
                 sus.append(f"HD stream with SD {name} tag {v}: real matrix may be BT.601 (encode.py would write BT.709)")
             elif v and v not in ("bt709", "unknown"):
                 sus.append(f"{name} tag {v}: not BT.709 (encode.py would write BT.709)")
+    if dovi_profile(s) == 5:
+        sus.append("Dolby Vision profile 5: without its metadata the colours are false. encode.py does not support it")
     if rng == "pc":
         sus.append("range tagged FULL (pc): BD/UHD video is limited; encode.py writes limited")
     return out, sus

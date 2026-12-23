@@ -1,0 +1,43 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: NumPy, FFmpeg and MKVToolNix
+        run: |
+          echo "numpy==2.5.5 --hash=sha256:c48960d420e90cf305cb1fde0d4e6082cc90512cda87a9acf0b6e04e91cf4abe --hash=sha256:20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710" > "$RUNNER_TEMP/numpy.txt"
+          python -m pip install -q --only-binary :all: --require-hashes -r "$RUNNER_TEMP/numpy.txt"
+          if [ "$RUNNER_OS" = Windows ]; then
+            choco install ffmpeg mkvtoolnix -y --no-progress
+          else
+            sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ffmpeg mkvtoolnix
+          fi
+      - name: Modules of the page  # through stdin: with a file name, Node does not see the errors of a module
+        run: git ls-files 'web/js/*.js' | while read -r file; do node --input-type=module --check < "$file" || { echo "$file"; exit 1; }; done
+      - name: Tests
+        run: python -B -m unittest discover -s tests

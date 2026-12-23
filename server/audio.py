@@ -26,17 +26,26 @@ def numpy():
         raise Error(409, "Cal instal·lar NumPy per fer servir el taller d’àudio.")
 
 
-def media(root):
+def media(root, extensions=EXT):
     for place in ("entrada", "sortida"):
-        for path in sources._media(root, place, EXT):
+        for path in sources._media(root, place, extensions):
             yield place, path
 
 
-def find(root, key):
-    for place, path in media(root):
+def find(root, key, extensions=EXT):
+    for place, path in media(root, extensions):
         if ident(path) == key:
             return place, path
     raise Error(404, "No s’ha trobat la font.")
+
+
+def listing(root, extensions=EXT):
+    rows = []
+    for place, path in media(root, extensions):
+        st = path.stat()
+        rows.append(dict(id=ident(path), name=path.relative_to(root/place).as_posix(), place=place,
+                         size=st.st_size, mtime=st.st_mtime, copying=time.time()-st.st_mtime < 30))
+    return sorted(rows, key=lambda row: row["name"].casefold())
 
 
 def stamp(path):
@@ -51,6 +60,12 @@ def side(root, spec):
     meta = sources.probe(path)
     track = next((t for t in meta["tracks"] if t["tid"] == tid and t["type"] == "audio"), None)
     require(track, "Tria una pista d’àudio.")
+    return dict(info=start(root, path, tid), place=place, file=path.relative_to(root / place).as_posix(),
+                name=track["name"], language=track["language"], stamp=stamp(path), samples=None)
+
+
+def start(root, path, tid):
+    """A track as audio_sync.py sees it: codec, length and where its first sample is."""
     # common changes process priority, and audio_sync parses argv at module scope.
     code = """import sys, pathlib
 p = pathlib.Path('audio_sync.py')
@@ -59,9 +74,7 @@ print(json.dumps(track(sys.argv[1], int(sys.argv[2]))))"""
     result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", code, path, str(tid)],
                             cwd=toolbox(root), capture_output=True, timeout=60)
     require(not result.returncode, "No s’ha pogut llegir l’inici de la pista.")
-    info = json.loads(result.stdout)
-    return dict(info=info, place=place, file=path.relative_to(root / place).as_posix(),
-                name=track["name"], language=track["language"], stamp=stamp(path), samples=None)
+    return json.loads(result.stdout)
 
 
 def method(plan):
@@ -83,10 +96,10 @@ def public(plan):
     m = method(plan)
     measured = plan["baseline"] if plan["measured"] else None
     return dict(**offsets(plan), k=plan["k"], speed=plan["speed"], edited=plan.get("edited", False),
-                measured=dict(offsets(measured), k=measured["k"]) if measured else None,
+                measured=dict(offsets(measured), k=measured["k"]) if measured else None, inverted=plan.get("inverted", False),
                 windows=[dict(w, off=w["off"]/1000) for w in plan["windows"]],
                 notes=[dict(t=c["a1"], uncertainty=c["uncertainty"], sure=c["sure"]) for c in plan["cuts"]],
-                method=m, formatChange=m == "flac" and plan["a"]["codec"] != "flac")
+                method=m, formatChange=m == "flac" and plan["a"]["codec"] != "flac" or m == "reencode" and plan["a"]["codec"] == "dts")
 
 
 def numeric(x):
@@ -233,6 +246,8 @@ def match(work, query):
     if k != 1:
         x = np.interp(np.arange(length)/k, np.arange(len(x)), x)
     x -= x.mean()
+    if plan.get("inverted"):
+        x = -x
     center = (k*(a+begin/RATE)+off-r)*RATE
     radius = round(span*RATE)
     lo, hi = max(0, round(center)-radius), min(len(ref)-length, round(center)+radius)
@@ -288,9 +303,9 @@ def detail(app, job):
     result = dict(id=ident(job), name=job.name, step=step, rev=rev, output=output, logId=log_id,
                   plan=public(plan) if plan else None, verify=data.get("verify"),
                   stage=status.get("stage"), pct=status.get("pct"), runId=run["id"] if active else None,
-                  error=status.get("error"))
+                  error=status.get("error"), mount=mount(app.root, data.get("mount")))
     if run and not active and not result["error"] and status.get("pct") != 1:
-        result["error"] = "S’ha interromput l’execució."
+        result["error"] = "La feina s’ha interromput. Torna-la a començar."
     for key in SIDES:
         d = data[key]
         result[key] = {k: d["info"][k] for k in ("tid", "codec", "channels", "lossless", "origin", "duration")}
@@ -298,16 +313,31 @@ def detail(app, job):
     return result
 
 
+def mount(root, name):
+    """The work with the tracks of several files that this one was made for (tracks.py), if it is still there."""
+    if name is None:
+        return None
+    job = safe(root, root / "jobs" / name)
+    return ident(job) if (job / "tracks/tracks.json").is_file() else None
+
+
+def create(app, body, mount=None):
+    require(body.keys() == {"name", "ref", "dub"})
+    job = safe(app.root, app.root / "jobs" / sources._filename(body.get("name")))
+    app.runs.busy(job)
+    folder = safe(job, job / "audio_sync")
+    require(not folder.exists(), "Ja existeix la carpeta d’àudio.", 409)
+    data = {key: side(app.root, body.get(key)) for key in SIDES}
+    folder.mkdir(parents=True)
+    write(folder / "audio.json", dict(data, firmament=1, files={}, mount=mount))
+    return job
+
+
 def get(app, route, query):
     numpy()
     match route:
         case ["sources"]:
-            rows = []
-            for place, path in media(app.root):
-                st = path.stat()
-                rows.append(dict(id=ident(path), name=path.relative_to(app.root/place).as_posix(), place=place,
-                                 size=st.st_size, mtime=st.st_mtime, copying=time.time()-st.st_mtime < 30))
-            return sorted(rows, key=lambda row: row["name"].casefold())
+            return listing(app.root)
         case ["sources", key, "probe"]:
             return sources.probe(find(app.root, key)[1])
         case []:
@@ -318,7 +348,8 @@ def get(app, route, query):
                     path = safe(app.root, job / "audio_sync/audio.json")
                     if path.exists():
                         d = detail(app, job)
-                        rows.append(dict(id=d["id"], name=d["name"], step=d["step"], mtime=path.stat().st_mtime))
+                        if not d["mount"]:  # those are found where they were asked for
+                            rows.append(dict(id=d["id"], name=d["name"], step=d["step"], mtime=path.stat().st_mtime))
                 except (Error, OSError):
                     continue
             return sorted(rows, key=lambda row: -row["mtime"])
@@ -339,18 +370,10 @@ def get(app, route, query):
 def post(app, route, body):
     numpy()
     if len(route) == 2 and route[1] == "runs":
-        return app.runs.post(app.job(route[0]), "runs", body, audio=True)
+        return app.runs.post(app.job(route[0]), "runs", body, workshop="audio")
     with app.runs.guard():
         if not route:
-            require(body.keys() == {"name", "ref", "dub"})
-            job = safe(app.root, app.root / "jobs" / sources._filename(body.get("name")))
-            app.runs.busy(job)
-            folder = safe(job, job / "audio_sync")
-            require(not folder.exists(), "Ja existeix la carpeta d’àudio.", 409)
-            data = {key: side(app.root, body.get(key)) for key in SIDES}
-            folder.mkdir(parents=True)
-            write(folder / "audio.json", dict(data, firmament=1, files={}))
-            return {"id": ident(job)}
+            return {"id": ident(create(app, body))}
         if len(route) == 2 and route[1] == "plan":
             job = app.job(route[0])
             app.runs.busy(job)

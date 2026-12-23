@@ -1,9 +1,10 @@
+import errno
 import os
 from pathlib import Path
 import sys
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from server import system
 from tests.support import temporary
@@ -64,6 +65,29 @@ class SystemTests(unittest.TestCase):
             import mmap
             with mmap.mmap(-1, 8192) as block:
                 self.assertEqual(file.readinto(block), 5000)
+
+    def test_place_never_writes_over(self):
+        for name in "abc":
+            (self.root / name).write_text(name)
+        with self.assertRaises(FileExistsError):
+            system.move_new(self.root / "a", self.root / "b")
+        self.assertEqual([(self.root / n).read_text() for n in "ab"], ["a", "b"])
+        system.move_new(self.root / "a", self.root / "d")
+        self.assertEqual(((self.root / "d").read_text(), (self.root / "a").exists()), ("a", False))
+
+    @unittest.skipIf(system.WINDOWS, "MoveFile does it everywhere")
+    def test_place_on_a_share_that_knows_less(self):
+        old = Mock(renameat2=Mock(return_value=-1), renamex_np=Mock(return_value=-1))
+        for links in (True, False):
+            with self.subTest(links=links), patch("server.posix.ctypes.CDLL", return_value=old), \
+                    patch("server.posix.ctypes.get_errno", return_value=errno.EINVAL), \
+                    patch("server.posix.os.link", os.link if links else Mock(side_effect=PermissionError(1, "no links"))):
+                for name in "ab":
+                    (self.root / name).write_text(name)
+                with self.assertRaises(FileExistsError):
+                    system.move_new(self.root / "a", self.root / "b")
+                system.move_new(self.root / "a", self.root / f"to {links}")
+                self.assertEqual(((self.root / f"to {links}").read_text(), (self.root / "b").read_text(), (self.root / "a").exists()), ("a", "b", False))
 
     @unittest.skipUnless(sys.platform == "linux", "the folders of the Linux trash")
     def test_trash(self):

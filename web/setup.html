@@ -11,13 +11,13 @@
 <body class="setup">
 <main>
   <h1>Firmament</h1>
-  <p class="muted">Abans de començar, calen una carpeta i uns quants programes.</p>
+  <p class="muted" id="lead">Abans de començar, calen una carpeta i uns quants programes.</p>
   <form id="form">
     <h2>Programes</h2>
     <ul id="programs" class="list"><li class="muted">Mirant què hi ha instal·lat.</li></ul>
-    <h2><label for="folder">Carpeta de treball</label></h2>
+    <div id="place"><h2><label for="folder">Carpeta de treball</label></h2>
     <input id="folder" autocomplete="off" spellcheck="false" aria-describedby="folder-help">
-    <p id="folder-help" class="muted small">Aquí hi haurà les fonts, els encodes i els resultats. Tria un disc amb força espai. S’hi creen les carpetes entrada, jobs i sortida.</p>
+    <p id="folder-help" class="muted small">Aquí hi haurà les fonts, els encodes i els resultats. Tria un disc amb força espai. S’hi creen les carpetes entrada, jobs i sortida.</p></div>
     <p id="error" role="alert" hidden></p>
     <div class="actions"><button class="btn main" id="go" disabled>Obre el cel</button><span id="why" class="muted small"></span></div>
   </form>

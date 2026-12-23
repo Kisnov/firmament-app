@@ -10,7 +10,7 @@ from tests.support import temporary
 from tests.test_patch import STORED
 
 with mock.dict(sys.modules, patch=patch):  # trim.py runs as a script, beside patch.py
-    from server.trim import chapters, expression, moved, pictures, plan, sound
+    from server.trim import chapters, expression, moved, pictures, plan, sound, uneven
 
 
 def shape(*keep, number=lambda packet: None):
@@ -101,6 +101,8 @@ class TitleTests(unittest.TestCase):
         write(self.job / "job.json", dict(source=str(self.source), output=str(self.output), profile="film", crf=20, fps=24.0))
         write(self.job / "encode_state.json", dict(total_frames=100))
         write(self.job / "verify_result.json", dict(alignment_bad=0))
+        self.stream = dict(start_time="0", r_frame_rate="24/1", avg_frame_rate="24/1")
+        self.enterContext(mock("server.scenes._video", side_effect=lambda *_: (self.stream, [])))
         self.body = dict(requestId="one", keep=[{"from": 50, "to": 99}, {"from": 0, "to": 19}])
 
     def post(self, body, job=None):
@@ -130,6 +132,15 @@ class TitleTests(unittest.TestCase):
             self.assertEqual((t["step"], t["verdict"]["state"]), (step, state))
         with self.assertRaises(Error):  # a cut is made from the whole encode
             self.post(dict(self.body, requestId="two", keep=[{"from": 0, "to": 30}]), new)
+
+    def test_a_variable_frame_rate_is_refused(self):
+        self.stream["avg_frame_rate"] = "2160/100"
+        with self.assertRaisesRegex(Error, "frames per segon"):
+            self.post(self.body)
+        self.assertEqual([p.name for p in (self.root / "jobs").iterdir()], ["Far"])
+        even = [.5 + round(n / 24, 3) for n in range(500)]
+        self.assertFalse(uneven(even, 1 / 24))
+        self.assertTrue(uneven([*even, even[-1] + 2 / 24], 1 / 24))
 
     def test_refusals_leave_nothing_behind(self):
         row = lambda a, b: {"from": a, "to": b}

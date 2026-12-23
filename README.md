@@ -11,12 +11,13 @@ runs those instead. The interface is in Catalan.
 `Firmament.exe` is one file with everything of its own inside. Double click: the first time it asks for a working folder and offers to
 install FFmpeg and MKVToolNix with winget, if they are missing. It is not signed, so Windows warns the first time.
 Close its window to quit; an encode that is running goes on. Settings and the unpacked app are in `%LOCALAPPDATA%\Firmament`.
+To update, close it and open the new file.
 
 `python packaging/windows.py` builds it in `dist/`: it takes the Python and the NumPy it runs with, and the C# compiler of Windows.
 
 ## Install it (Linux)
 
-`Firmament.run` is also one file: `sh Firmament.run` in a terminal. The first start fetches FFmpeg if it is missing, and gives the command that installs
+`Firmament.run` is also one file: `sh Firmament.run` in a terminal. The first start fetches FFmpeg if it is missing (a fixed build, checked by its sha256), and gives the command that installs
 MKVToolNix. After that it is in the applications menu. Settings and the unpacked app are in `~/.local/share/firmament`.
 
 `python packaging/unix.py` builds it, on Linux and with a Python that can be moved (python-build-standalone) and has NumPy.
@@ -29,14 +30,22 @@ command that installs Homebrew. Settings and the unpacked app are in `~/Library/
 
 `python packaging/unix.py` builds it, on a Mac and with a Python like that of Linux. It runs on the kind of processor that built it.
 
+## Uninstall it
+
+Close Firmament, wait until no encode is running, and delete the file and its folder of settings, the one named above for each system. **That folder
+also holds your approvals, the queue and the NAS settings.** On Linux delete `~/.local/share/applications/firmament.desktop` too. Your working folder
+(`entrada/`, `jobs/`, `sortida/`) is somewhere else and is not touched. FFmpeg and MKVToolNix are removed with what installed them: winget (Windows
+Settings), Homebrew or the package manager; what the app fetched itself is in `programs/`, inside its folder.
+
 ## Run it from the code
 
 ```
-firmament.cmd
+firmament.cmd               (Windows)
+python3 -m server           (Linux, macOS)
 ```
 
-Opens http://127.0.0.1:8770. Python 3 on Windows is all it needs: no packages, no build, no network. The audio workshop
-also needs NumPy, which the workspace's `audio_sync.py` already uses.
+Opens http://127.0.0.1:8770. It needs a recent Python 3 (3.13 or newer), FFmpeg and MKVToolNix: no packages, no build, no network. The audio workshop also
+needs NumPy. Run like this, settings are in `state/`, beside the code: the installed app does not see them.
 
 | Option | |
 |---|---|
@@ -49,6 +58,10 @@ also needs NumPy, which the workspace's `audio_sync.py` already uses.
 
 ## What it does
 
+- **Start page.** What is running, what waits for you with one button each, and what you can watch, with a picture and a strip that hangs where
+  the encode loses quality: click there and it plays from that moment. The sky is one click away, with notes that say what it shows.
+- **What was cut.** If the machine went off in the middle of an encode, the start page says when, and how much is left. Two buttons: go on, or leave it, and
+  then it is not said again. Nothing goes on by itself.
 - **Sky and chart.** One galaxy per title, one turn per episode (or per 15 minutes of film). `C` turns the same stars into
   a VMAF-over-time chart. A running encode grows as grey stars.
 - **The whole path of a title.** Source, decisions, calibration, CRF, encode, verification, final crops, verdict.
@@ -58,6 +71,20 @@ also needs NumPy, which the workspace's `audio_sync.py` already uses.
   those are encoded, the rest is copied as it is. It comes out as a new file; the first one stays.
 - **Cut.** Take parts out of a finished encode while looking at its frames: sound, subtitles and chapters are cut too, and everything is copied
   but the few frames beside each cut. It is a new file; the first one is not touched.
+- **Compare it.** The final crops open with a bar to drag over the picture: source on the left, encode on the right. Also side by side, in turns, or the difference.
+- **The description to publish it.** Once an encode is verified, a draft in Spanish with its measures, tracks and samples filled in. What only you
+  know (the edition, the director, why that CRF) is asked for, one box each; it cannot be called finished while something is missing.
+- **Watch it.** A finished film or episode plays in the page, from any moment, with its sound and text subtitles. Its time bar draws the
+  VMAF of the whole of it, hanging lower where more is lost, and two buttons go from one weak moment to another. It is the encode's own
+  picture, not compressed again; when what you see differs from the file (a browser without HEVC, HDR on a normal screen, another size), it says so.
+- **What it will weigh.** The size shown before an encode counts the tracks that are copied whole, not only the video, and each
+  audio track says its own weight. A plain DTS beside a DTS-HD in the same language is pointed out; you decide.
+- **A source that was already encoded.** If x264 or x265 left its mark in the video, the app says so when you add the title. It is a
+  clue, not a proof, and it blocks nothing; no mark does not mean that it is a remux.
+- **Dolby Vision is tried first.** Before a 4K film with Dolby Vision is encoded, its metadata is read whole and put into a short clip. A
+  source that cannot be used stops there, in minutes; a pass does not promise that the whole film will be right. Not yet for series.
+- **Desktop notices.** If you turn them on, the browser tells you when a run ends, fails or needs you, as long as the page is open somewhere.
+  Nothing is shown while you are looking at it.
 - **A queue.** Heavy runs go one at a time; the others wait their turn, as long as the app is open.
   Stopping a run by hand pauses the queue.
 - **NAS folders.** Drop an MKV (or a series folder) in `per-fer/<profile>/` of a shared folder and it is copied in once it is
@@ -67,6 +94,9 @@ also needs NumPy, which the workspace's `audio_sync.py` already uses.
 - **Audio workshop.** Adds a track of one file to another (a Catalan dub to a Japanese-only remux). Both waves lie over one
   another and turn grey where both are equally loud; it measures the offset and the cuts, and you listen, drag and correct.
   The result is checked again on the finished track, and it is a new file.
+- **Tracks.** Puts right the audio and subtitles of a finished file (add, leave out, order, names, languages, marks) and joins the
+  best of several versions: the picture of one, the tracks of others, each file put in sync by the audio workshop or by hand. Picture and copied
+  tracks are compared with the originals, and it is a new file.
 - **People decide.** The CRF needs its crops looked at and approved; so does the finished encode. A new profile or crop
   sets the old measurements aside.
 - **Jobs outlive the app.** They run detached at Below Normal priority, and the app finds them again.
@@ -75,13 +105,14 @@ also needs NumPy, which the workspace's `audio_sync.py` already uses.
 
 ## Layout
 
-`server/` HTTP server and workspace reader · `tools/` the encode scripts · `packaging/` the .exe · `web/` the page (ES modules, WebGL2) · `tests/` ·
+`server/` HTTP server and workspace reader · `tools/` the encode scripts · `packaging/` the one file of each system · `web/` the page (ES modules, WebGL2) · `tests/` ·
 `docs/api.md` the contract between both · `docs/design.md` the look
 
 ```
 python -m unittest discover -s tests
+node --test tests/web/*.mjs
 ```
 
-## License
+## Licence
 
-[GPL-3.0](LICENSE).
+GPL-3.0, see `LICENSE`. FFmpeg, MKVToolNix and dovi_tool are not part of it: each person gets them from their own projects.

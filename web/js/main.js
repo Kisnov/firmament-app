@@ -1,44 +1,56 @@
-// State, address, keyboard. The address is the truth: #/t/<title>/<episode>/<frame>, #/crops/<title>/<set>/<n>, #/nou, #/serie/<source>, #/decisions/<title>, #/audio/<id>, #/nas
-import { h, num, pct, clock, heat, ask, dialog, notice, say, store, lower } from './ui.js';
+// State, address, keyboard. The address is the truth: #/t/<title>/<episode>/<frame>, #/crops/<title>/<set>/<n>, #/mira/<title>/<episode or ->/<second>, #/nou, #/serie/<source>, #/decisions/<title>, #/audio/<id>, #/pistes/<id>, #/nas; #/ is Inici and #/cel the sky
+import { h, num, pct, clock, span, heat, ask, dialog, notice, lasting, say, store, lower } from './ui.js';
 import { get, post, stars, watch, id } from './api.js';
 import { Sky } from './sky/engine.js';
 import { Marks } from './marks.js';
 import { ara, link, pending } from './sheet/ara.js';
+import { inici, views } from './sheet/inici.js';
 import { ends } from './sheet/live.js';
+import { tell } from './avis.js';
 import { titol, worstOf, plate, isFinal, stageOf } from './sheet/titol.js';
 import { Crops } from './sheet/crops.js';
+import { Player } from './player.js';
 import { nou, decisions } from './sheet/nou.js';
+import { descripcio } from './sheet/descripcio.js';
 import { serie, turns } from './sheet/serie.js';
 import { nas, turnOf } from './sheet/cua.js';
+import { pistes } from './sheet/pistes.js';
 import { audio, closeBench, benchKey } from './audio/audio.js';
-import { glyph } from './glyph.js';
+import { weakOf } from './ribbon.js';
+import { glyph, spiral } from './glyph.js';
 
 const $ = i => document.getElementById(i), E = encodeURIComponent;
-let snap = null, detail = null, detailKey = null, route = { page: 'ara' }, query = '', sky = null, marks = null, entries = [], poll = () => {}, form = null, season = null, down = false;
-const crops = new Crops($('stage'), { up, help: () => help('crops') });
+let snap = null, detail = null, detailKey = null, route = { page: 'inici' }, base = '#/', from = null, query = '', sky = null, marks = null, entries = [], poll = () => {}, form = null, season = null, down = false;
+const crops = new Crops($('stage'), { up, help: () => help('crops'), watch: (ep, s) => { const t = titleOf(route.title), e = ep ? t?.episodes?.find(x => x.ep === ep) : t; return e && !t.gone && e.size != null && (ep || ['crops', 'done'].includes(t.step)) ? `#/mira/${E(t.id)}/${ep ? E(ep) : '-'}/${Math.max(0, Math.floor(s) - 1)}` : null; } }), player = new Player($('cinema'), { up, entry: (title, ep) => measured.find(e => e.titleId === title && (e.ep ?? null) === (ep ?? null)), shots: () => (detail?.crops.find(c => c.items.length && finalOf(c))?.items ?? []).filter(i => i.minute != null).map(i => i.minute * 60), crops: () => { const i = detail?.crops.findIndex(c => c.items.length && finalOf(c)) ?? -1; return i < 0 ? null : `#/crops/${E(route.title)}/${i}/0`; }, help: () => help('mira') });
 
 const parse = () => {
   const p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
-  if (p[0] === 't') return { page: 't', title: p[1], ep: p[2] && !/^\d+$/.test(p[2]) ? p[2] : null, frame: p[3] ? +p[3] : /^\d+$/.test(p[2] ?? '') ? +p[2] : null };
-  if (p[0] === 'crops') return { page: 'crops', title: p[1], set: p[2] === 'final' ? 'final' : +p[2] || 0, n: +p[3] || 0 };
+  if (p[0] === 't') { const alone = !p[3] && /^\d+$/.test(p[2] ?? '') && !titleOf(p[1])?.episodes?.some(e => e.ep === p[2]); return { page: 't', title: p[1], ep: alone ? null : p[2] || null, frame: p[3] ? +p[3] : alone ? +p[2] : null }; }      // a number alone is a frame, unless an episode is called like that
+  if (p[0] === 'crops') return { page: 'crops', title: p[1], set: /^final/.test(p[2]) ? 'final' : +p[2] || 0, ep: p[2]?.split('@')[1], n: +p[3] || 0 };
+  if (p[0] === 'mira') return { page: 'mira', title: p[1], ep: p[2] && p[2] !== '-' ? p[2] : null, at: +p[3] || 0 };
   if (p[0] === 'nou') return { page: 'nou', source: p[1] };
   if (p[0] === 'serie' && p[1]) return { page: 'serie', source: p[1] };
   if (p[0] === 'decisions') return { page: 'decisions', title: p[1] };
+  if (p[0] === 'descripcio') return { page: 'descripcio', title: p[1] };
   if (p[0] === 'nas') return { page: 'nas' };
   if (p[0] === 'audio') return { page: 'audio', id: p[1] || null, ref: p[2], dub: p[3] };
-  return { page: 'ara' };
+  if (p[0] === 'pistes') return { page: 'pistes', id: p[1] || null, ...(p[1] === 'nou' ? { source: p[2] } : { add: p[2], source: p[3] }) };
+  return { page: p[0] === 'cel' ? 'ara' : 'inici' };
 };
 const titleOf = i => snap?.titles.find(t => t.id === i);
 /** Whose sky it is: a title, or the folder that is about to be one. */
 const here = () => route.page === 'serie' ? route.source : route.page === 'nou' && !route.source ? 'nou' : route.title;
 const entryOf = r => entries.find(e => e.titleId === r.title && (e.ep ?? null) === (r.ep ?? null)) ?? (r.ep ? null : entries.filter(e => e.titleId === r.title).length === 1 ? entries.find(e => e.titleId === r.title) : null);
 
-const hides = () => store.list('hides');
+const weak = new Map(), hides = () => store.list('hides');
 const app = {
   get snap() { return snap; },
   render, refresh: async () => { await poll(); detailKey = null; await loadDetail(); },
   measured: x => measured.find(e => e.id === (x?.id ?? x)),
   low: id => { const i = sky?.items.get(id); return i?.vm && !i.live && i.count ? i.bad / i.count : null; },
+  raw: x => { const i = sky?.items.get(x); return i?.live ? null : i?.raw; },
+  /** Its weak moments, in order: null until they are read. */
+  weak(e) { const k = e.id + e.url; if (!weak.has(k)) { weak.set(k, null); weakOf(e.id).then(l => { weak.set(k, l); render(); if (marks) notes(); sky?.touch(); }, () => weak.delete(k)); } return weak.get(k); },
   arrived: () => { render(); route.frame != null ? aim(700) : written(); },
   glyph: (titleId, px) => { const t = titleOf(titleId); return glyph(sky, titleId, px, t?.step && t.step !== 'done' ? stageOf(t) : null); },
   /** The episodes of a series that has no star yet: {key, name, turns}. The sky draws the path they will take. */
@@ -46,74 +58,86 @@ const app = {
   /** Lights the turns of these episodes while somebody points at them in the panel. */
   point(eps) { const it = app.path && sky?.items.get(`ghost:${season.key}`); if (it) { it.lit = eps; sky.touch(); } },
   hidden: key => hides().includes(key), hide: key => { store.set('hides', JSON.stringify([...hides(), key].slice(-200))); render(); }, unhide: () => { store.set('hides', '[]'); render(); },
-  toFrame(skyId, frame) { const e = entries.find(x => x.id === skyId); if (e) location.hash = `#/t/${E(e.titleId)}${e.ep ? '/' + E(e.ep) : ''}/${frame}`; },
+  toFrame(skyId, frame) { const e = [...entries, ...measured].find(x => x.id === skyId); if (e) location.hash = `#/t/${E(e.titleId)}${e.ep ? '/' + E(e.ep) : ''}/${frame}`; },
 };
 
 // ---- navigation ----
 /** One level up: [name, address]. What Esc does, and the link beside the brand. */
 function parent() {
   const r = route, name = titleOf(r.title)?.name ?? 'Títol';
-  if (r.page === 'crops' || r.page === 'decisions') return [name, link(r.title)];
+  if (from && (r.page === 'crops' || r.page === 'mira')) return [from === '#/' ? 'Inici' : 'Cel', from];
+  if (['crops', 'decisions', 'descripcio'].includes(r.page)) return [name, link(r.title)];
+  if (r.page === 'mira') return [r.ep ?? name, link(r.title, r.ep ?? undefined)];
   if (r.page === 'serie' || (r.page === 'nou' && r.source)) return ['Nou títol', '#/nou'];
+  if (r.page === 'audio' && r.up) return ['Les pistes', r.up];                  // it measures for a tracks work
   if (r.page === 'audio' && r.id) return r.dub ? ['Tria de fitxer', `#/audio/nou/${E(r.ref)}`] : ['Afegeix àudio', '#/audio'];
+  if (r.page === 'audio') return ['Pistes i àudio', '#/pistes'];
+  if (r.page === 'pistes' && r.id) return r.add ? ['Les pistes', `#/pistes/${E(r.id)}`] : ['Pistes i àudio', '#/pistes'];
   if (r.page === 't' && r.frame != null) return [r.ep ?? name, link(r.title, r.ep)];
   if (r.page === 't' && r.ep) return [name, link(r.title)];
-  return r.page === 'ara' ? null : ['Ara', '#/'];
+  return r.page === 'inici' ? null : r.page === 'ara' || base === '#/' ? ['Inici', '#/'] : ['Cel', base];
 }
 function up() { const p = parent(); if (p) location.hash = p[1]; }
-const FORMS = new Set(['nou', 'serie', 'decisions', 'audio', 'nas']);
+const FORMS = new Set(['nou', 'serie', 'decisions', 'descripcio', 'audio', 'pistes', 'nas']);
 const dirty = () => !!form?.at(-1)?.dirty?.();
 let back = null;
 async function navigate() {
   if (dirty() && location.hash !== back) {                          // the form is still on screen: ask before losing it
     const to = location.hash; history.replaceState(null, '', back); if (!await ask('Surts sense desar?', 'Els canvis d’aquest formulari es perdran.', 'Surt sense desar')) return; form = null; location.hash = to; return;
   }
-  back = location.hash; const old = route; route = parse(); form = null; if (season?.key === 'nou') season = null;
-  document.body.classList.toggle('wide', route.page === 'decisions'); document.body.classList.toggle('form', ['nou', 'serie', 'nas'].includes(route.page) || (route.page === 'audio' && (!route.id || route.id === 'nou')));
-  if (route.page !== 'crops') crops.close(); closeBench();
-  for (const n of [$('sky-area'), $('sheet')]) n.inert = route.page === 'crops';
+  form?.at(-1)?.leave?.(); back = location.hash; const old = route; route = parse(); form = null; if (route.page === 'inici' || route.page === 'ara') base = route.page === 'ara' ? '#/cel' : '#/';
+  const over = r => r.page === 'crops' || r.page === 'mira'; if (!over(route)) from = null; else if (!over(old)) from = snap && (old.page === 'inici' || old.page === 'ara') ? base : null;      // a film opened from Inici or from a note goes back there
+  document.body.classList.toggle('home', route.page === 'inici'); document.body.classList.toggle('all', route.page === 'ara'); if (season?.key === 'nou') season = null;
+  document.body.classList.toggle('wide', route.page === 'decisions' || route.page === 'descripcio'); document.body.classList.toggle('desc', route.page === 'descripcio'); document.body.classList.toggle('tuning', route.page === 'pistes'); document.body.classList.toggle('form', ['nou', 'serie', 'nas', 'pistes'].includes(route.page) || (route.page === 'audio' && (!route.id || route.id === 'nou')));
+  if (route.page !== 't') document.body.classList.remove('unlit');
+  if (route.page !== 'crops') crops.close(); if (route.page !== 'mira') player.close(); closeBench();
+  for (const n of [$('sky-area'), $('sheet')]) n.inert = route.page === 'crops' || route.page === 'mira';
   if (route.title !== old.title) { detail = null; detailKey = null; }
-  inset(); if (snap) place(); aim(old.page === 'crops' ? 0 : undefined);
+  inset(); if (snap) place(); aim(old.page === 'crops' || old.page === 'mira' ? 0 : undefined);
   if (FORMS.has(route.page)) {
     const mine = route; form = [h('p.muted', 'Llegint.')]; render(true);
-    try { const f = route.page === 'audio' ? await audio(route, () => help('audio')) : route.page === 'nas' ? nas(app) : route.page === 'nou' ? await nou(route.source, poll, app) : route.page === 'serie' ? await serie(route.source, poll, app) : titleOf(route.title) ? await decisions(titleOf(route.title), poll, app) : [h('p.note.bad', 'Aquest títol no existeix.')]; if (route === mine) { form = f; render(true); if (snap && !$('dialog').open && !$('sheet').contains(document.activeElement)) $('sheet').focus({ preventScroll: true }); } else if (route.page !== 'audio') closeBench(); }
+    try { const f = route.page === 'audio' ? await audio(route, () => help('audio')) : route.page === 'pistes' ? await pistes(route) : route.page === 'nas' ? nas(app) : route.page === 'nou' ? await nou(route.source, poll, app) : route.page === 'serie' ? await serie(route.source, poll, app) : titleOf(route.title) ? route.page === 'descripcio' ? await descripcio(titleOf(route.title), app) : await decisions(titleOf(route.title), poll, app) : [h('p.note.bad', 'Aquest títol no existeix.')]; if (route === mine) { form = f; render(true); if (snap && !$('dialog').open && !$('sheet').contains(document.activeElement)) $('sheet').focus({ preventScroll: true }); } else if (route.page !== 'audio') closeBench(); }
     catch (e) { if (route === mine) { form = [h('p.note.bad', e.message), h('div.actions', h('button.btn', { onclick: navigate }, 'Torna-ho a provar'))]; render(true); } }
     if (route === mine && route.title) loadDetail();
-  } else { const same = old.title === route.title && (old.page === 'crops' || (old.ep === route.ep && old.page === route.page)); render(!same); loadDetail(); if (!same && snap && !$('dialog').open) $('sheet').focus({ preventScroll: true }); }   // back from the crops, or another scene: same place
+  } else { const same = old.title === route.title && (old.page === 'crops' || old.page === 'mira' || (old.ep === route.ep && old.page === route.page)); render(!same); loadDetail(); if (!same && snap && !$('dialog').open) $('sheet').focus({ preventScroll: true }); }   // back from the crops, or another scene: same place
 }
 async function loadDetail() {
-  const t = titleOf(route.title); if (!t) return;
+  const t = titleOf(route.title); if (!t || t.gone) return;
   const key = `${t.id}|${t.mtime}|${t.step}|${t.cropsDone}|${t.cropsSeen}|${snap.active.some(a => a.titleId === t.id)}`; if (key === detailKey) return; detailKey = key;
-  try { const d = await get(`/titles/${id(t.id)}`); if (route.title === t.id) { detail = d; place(900); render(); written(); } if (t.kind === 'series' && !measured.some(e => e.titleId === t.id)) get(`/titles/${id(t.id)}/episodes`).then(m => route.title === t.id && m.groups.length && app.season({ key: t.id, name: t.name, ...turns(m.groups, m.sample) }), () => {}); }
-  catch (e) { detailKey = null; notice(e.message); }
+  try { const d = await get(`/titles/${id(t.id)}`); if (key !== detailKey) return; if (route.title === t.id) { detail = d; place(900); render(); written(); } if (t.kind === 'series' && !measured.some(e => e.titleId === t.id)) get(`/titles/${id(t.id)}/episodes`).then(m => route.title === t.id && m.groups.length && app.season({ key: t.id, name: t.name, ...turns(m.groups, m.sample) }), () => {}); }
+  catch (e) { if (key === detailKey) { detailKey = null; notice(e.message); } }
 }
 
 // ---- sheet ----
 /** Rebuilds the sheet but keeps what the person had: scroll, focus, open details. */
 const keyOf = n => n.dataset.k ?? n.getAttribute('href') ?? n.tagName + (n.getAttribute('aria-label') ?? n.textContent), twins = (el, key) => [...el.querySelectorAll('button,a,input,summary,[tabindex]')].filter(n => keyOf(n) === key);
-let pressed = false, waiting = false;
+let pressed = false, waiting = false, composing = false;
 function render(fresh) {
   const el = $('sheet'); if (!snap && !form) return;
-  if (!fresh && pressed) return void (waiting = true);                 // a rebuild under the finger would swallow the click
+  if (fresh) composing = false;
+  if (!fresh && (pressed || composing)) return void (waiting = true);                 // a rebuild under the finger would swallow the click, and one in the middle of an accent the letter
   if (!fresh && form?.at(-1)?.update) { const act = document.activeElement, key = el.contains(act) ? keyOf(act) : null; form.at(-1).update(snap); if (key && !act.isConnected) twins(el, key)[0]?.focus({ preventScroll: true }); }
   crumbs();
   if (route.page === 'crops') {
-    const t = titleOf(route.title); if (route.set === 'final' && detail) route.set = detail.crops.findIndex(c => c.items.length && isFinal(c) && !/episodes\//.test(c.dir));
-    const set = detail?.crops[route.set];
+    const t = titleOf(route.title); if (!t || t.gone) { notice(t ? 'La carpeta d’aquest títol s’ha reciclat: ja no té crops.' : 'Aquest títol no existeix.'); return up(); }
+    if (route.set === 'final' && detail) route.set = detail.crops.findIndex(c => c.items.length && isFinal(c) && (route.ep ? c.dir.split('/').includes(route.ep) : !/episodes\//.test(c.dir)));
+    if (route.pin) route.set = detail.crops.findIndex(c => c.dir + '|' + c.ranking === route.pin);          // another set may come in before this one: the open one stays
+    const set = detail?.crops[route.set]; if (set) { if (route.pin && +location.hash.split('/')[3] !== route.set) history.replaceState(null, '', `#/crops/${E(route.title)}/${route.set}/${route.n}`); route.pin = set.dir + '|' + set.ranking; }
     if (set?.items.length) { crops.show(t, set, route.n, n => { history.replaceState(null, '', `#/crops/${E(route.title)}/${route.set}/${n}`); route.n = n; render(); }, meaning(t, set)); }
     else if (detail) { notice('Aquests crops ja no hi són.'); up(); }
     return;
   }
-  if (form) { if (fresh) { el.replaceChildren(...form.flat(9).filter(Boolean)); el.scrollTop = 0; } return; }
+  if (route.page === 'mira') { const t = titleOf(route.title); if (t) player.show(t, route.ep, route.at); else { notice('Aquest títol no existeix.'); up(); } return; }
+  if (form) { if (fresh) { el.replaceChildren(...form.flat(9).filter(Boolean)); el.scrollTop = 0; stage(); } return; }
   const top = fresh ? 0 : el.scrollTop, act = document.activeElement, key = el.contains(act) ? keyOf(act) : null, nth = key ? twins(el, key).indexOf(act) : 0, caret = act?.selectionStart, caretEnd = act?.selectionEnd;
-  const kept = new Map([...el.querySelectorAll('details[data-k]')].map(d => [d.dataset.k, d]));
+  const logs = new Map([...el.querySelectorAll('details[data-k] pre')].map(p => [p, p.scrollTop])), kept = new Map([...el.querySelectorAll('details[data-k]')].map(d => [d.dataset.k, d]));
   const t = titleOf(route.title), ep = route.ep ? t?.episodes?.find(e => e.ep === route.ep) : null;
-  const view = route.page === 'ara' ? ara(snap, query, app) : !t || (route.ep && !ep) ? [h('h1', 'No hi és'), h('p.muted', 'Aquest títol o episodi ja no existeix.'), h('div.actions', h('a.btn', { href: '#/' }, 'Torna a Ara'))]
+  const view = route.page === 'inici' ? inici(snap, query, app) : route.page === 'ara' ? ara(snap, query, app) : !t || (route.ep && !ep) ? [h('h1', 'No hi és'), h('p.muted', 'Aquest títol o episodi ja no existeix.'), h('div.actions', h('a.btn', { href: '#/' }, 'Torna a l’inici'))]
     : titol({ snap, title: t, detail, ep, app, frame: route.frame });
   el.replaceChildren(...view.flat(9).filter(Boolean)); legend(); stage();
   for (const d of el.querySelectorAll('details[data-k]')) { const o = !fresh && kept.get(d.dataset.k); if (!o) continue; if (o.open && o.querySelector('pre')) d.replaceWith(o); else d.open = o.open; }   // open or closed, as the person left it
-  el.scrollTop = top;
-  const s = $('search'); if (s) s.oninput = () => { query = s.value; render(); };
+  el.scrollTop = top; for (const [p, y] of logs) if (p.isConnected) p.scrollTop = y;
+  const s = $('search'); if (s) { s.oninput = e => { query = s.value; if (!e.isComposing) render(); }; s.oncompositionstart = () => { composing = true; }; s.oncompositionend = () => { composing = waiting = false; query = s.value; render(); }; }
   if (key) { const f = twins(el, key).at(nth) ?? twins(el, key)[0]; f?.focus({ preventScroll: true }); if (caret != null && f?.setSelectionRange) f.setSelectionRange(caret, caretEnd); }
 }
 /** What saying yes to these crops does. Null when it was already said, or when they are only history. */
@@ -130,9 +154,10 @@ function meaning(t, set) {
 }
 function crumbs() {
   const t = titleOf(route.title), p = parent(), e = route.frame != null && entryOf(route);          // the panel says where you are: here, only the way back
-  $('crumbs').replaceChildren(...(p ? [h('a', { href: p[1] }, h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: 'M10 3L5 8l5 5', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })), h('span', p[0]))] : []), ...(e ? [h('span', `${e.fps ? clock(route.frame / e.fps) + ', ' : ''}frame ${num(route.frame)}`)] : []));
+  $('crumbs').replaceChildren(...(route.page === 'ara' ? [views('Cel')] : p ? [h('a', { href: p[1] }, h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: 'M10 3L5 8l5 5', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })), h('span', p[0]))] : []), ...(e ? [h('span', `${e.fps ? clock(route.frame / e.fps) + ', ' : ''}frame ${num(route.frame)}`)] : []));
   const a = snap?.active[0], n = snap?.alerts.length;
-  document.title = a?.pct != null ? `${Math.floor(a.pct * 100)} % ${titleOf(a.titleId)?.name ?? ''}` : n ? `(${n}) Firmament` : t ? `${route.ep ?? t.name}, Firmament` : FORMS.has(route.page) ? `${$('sheet').querySelector('h1')?.textContent ?? 'Nou títol'}, Firmament` : 'Firmament';
+  const page = t ? { crops: 'Crops de ', mira: 'Vídeo de ' }[route.page] ?? '' : '', name = t ? page + [t.name, route.ep].filter(Boolean).join(' ') : FORMS.has(route.page) ? $('sheet').querySelector('h1')?.textContent ?? 'Nou títol' : route.page === 'ara' ? 'Cel' : '';
+  document.title = (a?.pct != null ? `${Math.floor(a.pct * 100)} % ` : n ? `(${n}) ` : '') + [name, 'Firmament'].filter(Boolean).join(', ');
 }
 
 // ---- sky ----
@@ -154,11 +179,13 @@ function legend() {
   const c = $('count'), path = app.path && entries.some(e => e.titleId === season.key && e.turns); if (!c) return; document.body.classList.toggle('mapped', !!path);
   if (path) { const has = k => season.turns.some(t => k === 'odd' ? t.odd : t.kind === k), say = (k, w) => has(k) ? h('span.dot.' + k, w) : null; $('legend').hidden = true; return void c.replaceChildren(h('span', season.turns.some(t => t.minutes) ? 'Cada volta és un episodi; cada punt, un minut.' : 'Cada volta és un episodi.'), h('span.dots', say('sample', 'mostra'), say('odd', 'pistes diferents'), say('gap', 'hi falta'))); }
   $('legend').hidden = !!route.title && !charted() && !growing().some(e => e.titleId === route.title); if (reading) return void (c.textContent = reading);
-  const its = sky ? [...sky.items.values()] : [], e = route.title && entryOf(route), use = e ? its.filter(i => i.id === e.id) : route.title ? its.filter(i => i.titleId === route.title) : its;
+  const was = document.body.classList.contains('unlit'), its = sky ? [...sky.items.values()] : [], e = route.title && entryOf(route), use = e ? its.filter(i => i.id === e.id) : route.title ? its.filter(i => i.titleId === route.title) : its;
   const m = use.filter(i => !i.live && i.vm), n = m.reduce((a, i) => a + i.count, 0), low = m.reduce((a, i) => a + i.bad, 0), live = use.filter(i => i.live).reduce((a, i) => a + (i.done ?? 0), 0);
-  c.replaceChildren(...(route.title && !n && !live ? ['Aquest títol no té cap frame mesurat.', ...(use[0]?.fps ? [h('span', 'Cada volta del camí són 15 minuts.')] : [])] : !its.length ? ['Encara no hi ha cap encode verificat. Cada frame mesurat serà una estrella.'] : [n ? h('span', `${num(n)} frames, ${low ? `${pct(low / n, low / n < .1 ? 1 : 0)} per sota de 95${chart ? '' : ', ressaltats'}` : 'cap per sota de 95'}`) : null, chart && use.length > 1 ? h('span', 'Marques de sota: frames que surten del gràfic') : null, live ? h('span', h('i.grey'), `${num(live)} encara sense mesurar`) : null].filter(Boolean)));
+  const unlit = route.page === 't' && !n && !live; if (document.body.classList.toggle('unlit', unlit) !== was) inset();     // on a phone an empty sky gives its place to the page
+  if (!route.title && n) { const out = snap.titles.filter(t => t.kind !== 'other' && !t.gone && !measured.some(e => e.titleId === t.id)).length; return void c.replaceChildren(h('span', 'Cada punt és un frame. Clica’l per veure’l.'), ...(out ? [h('span', `${num(out)} ${out === 1 ? 'títol no hi surt: encara no té VMAF.' : 'títols no hi surten: encara no tenen VMAF.'}`)] : []), ...(live ? [h('span', h('i.grey'), 'Gris: encara sense mesurar')] : [])); }
+  c.replaceChildren(...(route.title && !n && !live ? [use[0]?.flow ? (titleOf(route.title)?.hdr4k ? 'Un 4K HDR no té estrelles: no es mesura sencer.' : 'Encara no hi ha estrelles.') + ' Els punts són el bitrate de la font: on n’hi ha més, pesa més.' : titleOf(route.title)?.episodes?.some(e => e.vmaf) ? 'Hi ha la mitjana dels episodis, però no la mesura de cada frame.' : 'Aquest títol no té cap frame mesurat.', ...(use[0]?.fps ? [h('span', use[0].flow ? 'Cada volta són 15 minuts. En groc, les mostres.' : 'Cada volta del camí són 15 minuts.')] : [])] : !its.length ? ['Encara no hi ha cap encode verificat. Cada frame mesurat serà una estrella.'] : [n ? h('span', `${num(n)} frames, ${low ? `${pct(low / n, low / n < .1 ? 1 : 0)} per sota de 95${chart ? '' : ', ressaltats'}` : 'cap per sota de 95'}`) : null, chart && use.length > 1 ? h('span', 'Marques de sota: frames que surten del gràfic') : null, live ? h('span', h('i.grey'), `${num(live)} encara sense mesurar`) : null].filter(Boolean)));
 }
-function inset() { if (document.body.classList.contains('far')) return sky?.inset(0, 0, innerWidth * .5); const s = $('sheet'), r = s.getBoundingClientRect(), small = innerWidth <= 900; document.documentElement.style.setProperty('--panel', r.width + 'px'); sky?.inset(small ? 0 : r.width, small ? innerHeight - parseFloat(getComputedStyle(s).paddingTop) + (route.page === 'ara' ? 134 : 94) : sky.morphTo ? 112 : route.page === 't' ? 128 : 84, 0, small ? 58 : 0); }
+function inset() { if (document.body.classList.contains('far')) return sky?.inset(0, 0, innerWidth * .5); const s = $('sheet'), r = s.getBoundingClientRect(), small = innerWidth <= 900; document.documentElement.style.setProperty('--panel', r.width + 'px'); sky?.inset(small ? 0 : r.width, small ? innerHeight - parseFloat(getComputedStyle(s).paddingTop) + (route.page === 'ara' ? 134 : 94) : sky.morphTo ? 112 : 128, 0, small ? 58 : 0); }
 /** The chart is of one title: what the person asked for is kept, and shows where there is something to chart. */
 let chart = false;
 function carta(on) {
@@ -167,10 +194,10 @@ function carta(on) {
 }
 const charted = () => entries.some(e => e.titleId === route.title && !e.ghost);
 const press = () => { const can = charted(), on = chart && can; $('to-carta').setAttribute('aria-pressed', on); $('to-cel').setAttribute('aria-pressed', !on); $('to-carta').setAttribute('aria-disabled', !can); $('to-carta').title = can ? '' : 'Obre un títol mesurat per veure’n la carta'; };
-/** Choosing a CRF needs a big chart, and a title without stars leaves the room for it. */
+/** Choosing a CRF needs a big chart, and choosing tracks what each one weighs: a title without stars leaves the room for it. */
 function stage() {
-  const el = $('plate'), t = titleOf(route.title), body = route.page === 't' && !route.ep && innerWidth > 900 && detail && t ? plate({ title: t, detail, app, w: el.clientWidth || innerWidth * .6, h: innerHeight - 200 }) : null;
-  document.body.classList.toggle('plated', !!body); el.hidden = !body; const act = document.activeElement?.closest?.('#plate .pt')?.getAttribute('aria-label'); el.replaceChildren(...(body ?? []).flat(9).filter(Boolean)); if (act) [...el.querySelectorAll('.pt')].find(n => n.getAttribute('aria-label') === act)?.focus();
+  const el = $('plate'), t = titleOf(route.title), body = route.page === 't' && !route.ep && innerWidth > 900 && detail && t ? plate({ title: t, detail, app, w: el.clientWidth || innerWidth * .6, h: innerHeight - 200 }) : route.page === 'decisions' && innerWidth > 1240 ? form?.at(-1)?.aside?.(innerWidth - Math.min(1040, innerWidth * .72) - 110) : null;
+  document.body.classList.toggle('plated', !!body); el.hidden = !body; if (body instanceof Node) { if (body.parentNode !== el) el.replaceChildren(body); return; } const act = document.activeElement?.closest?.('#plate .pt')?.getAttribute('aria-label'); el.replaceChildren(...(body ?? []).flat(9).filter(Boolean)); if (act) [...el.querySelectorAll('.pt')].find(n => n.getAttribute('aria-label') === act)?.focus();
 }
 
 /** Running encodes join the sky as galaxies that grow. */
@@ -190,20 +217,33 @@ function place(ms) {
   if (!sky) return; const live = growing(), next = [...measured, ...live.map(({ done, ...e }) => e), ...waits(live)], ids = l => l.map(e => e.id + e.url + e.frames + !!e.turns).join();
   if (ids(next) !== ids(entries)) { entries = next; sky.setEntries(next); aim(ms); }
   const path = app.path && sky.items.get(`ghost:${season.key}`); if (path) { path.turns = season.turns; path.lit = []; sky.touch(); }
-  for (const e of live) sky.setLive(e.id, Math.max(1, e.done)); marks.line = new Map(snap.titles.map(t => [t.id, turnOf(snap, t)]).filter(x => x[1])); marks.sync(); legend();
+  const bare = route.title && sky.items.get(`ghost:${route.title}`), src = detail?.scenes; if (bare?.fps) { bare.flow = src?.kbps?.length && src.picks ? src : null; sky.touch(); }
+  for (const e of live) sky.setLive(e.id, Math.max(1, e.done)); marks.line = new Map(snap.titles.map(t => [t.id, turnOf(snap, t)]).filter(x => x[1])); marks.facts = new Map(snap.titles.map(t => { const its = measured.filter(e => e.titleId === t.id), vm = t.vmaf?.hmean ?? (its.length ? its.reduce((a, e) => a + e.hmean, 0) / its.length : null); return [t.id, vm == null ? '' : `${t.kind === 'series' ? `${num(its.length)} ${its.length === 1 ? 'episodi' : 'episodis'}` : its[0]?.fps ? span(its[0].frames / its[0].fps) : ''}, VMAF ${num(vm, 1)}`.replace(/^, /, '')]; })); marks.sync(); notes(); legend();
 }
 
+/** Three notes on the sky of all titles: what a turn is, where something hangs, and the weakest scene, with the way to see it. */
+let noted = '';
+function notes() {
+  const off = store.get('notes') === 'off', lows = off ? [] : [...measured].sort((a, b) => a.p1 - b.p1), w = lows[0], other = lows.find(e => e.titleId !== w?.titleId), turn = off ? null : measured.filter(e => e.ep).sort((a, b) => measured.filter(e => e.titleId === b.titleId).length - measured.filter(e => e.titleId === a.titleId).length)[0] ?? measured.filter(e => e.fps).sort((a, b) => b.frames - a.frames)[0];
+  $('notes-btn').textContent = off ? 'Ensenya les notes' : 'Amaga les notes'; $('notes-btn').setAttribute('aria-pressed', String(!off));
+  const ws = w && app.weak(w), os = other && app.weak(other), key = [off, turn?.id, w?.id, ws?.length, other?.id, os?.length].join('|'); if (key === noted) return; noted = key;
+  const worst = l => l.reduce((a, b) => b.vmaf < a.vmaf ? b : a), out = [], put = (item, frames, title, text, href) => out.push({ item, frames, el: h(href ? 'a.note-on' : 'div.note-on', href ? { href } : {}, h('b', title), h('span', text)) });
+  if (ws?.length) { const m = worst(ws); put(w.id, [m.frame], 'Aquí s’hi perd', `${w.ep ? w.ep.replace(/^S\d+(?=E)/, '') + ', ' : ''}minut ${Math.floor(m.t / 60)}, VMAF ${num(m.vmaf)}. Mira-ho.`, `#/mira/${E(w.titleId)}/${w.ep ? E(w.ep) : '-'}/${Math.max(0, Math.floor(m.t) - 1)}`); }
+  if (os?.length) put(other.id, os.map(m => m.frame), `${num(os.length)} ${os.length === 1 ? 'escena fluixa' : 'escenes fluixes'}`, 'El que penja, avall.'), out.at(-1).lowest = true;
+  if (turn) { const its = measured.filter(e => e.titleId === turn.titleId), e = its.find(i => i === w) ?? its[Math.floor(its.length * .7)] ?? turn; put(e.id, Array.from({ length: 10 }, (_, i) => Math.floor(e.frames * (i + .5) / 10)), turn.ep ? 'Cada volta és un episodi' : 'Cada volta són 15 minuts', turn.ep ? `La línia ressegueix l’${e.ep.replace(/^S\d+(?=E)/, '')}. El primer és al mig.` : 'La línia en ressegueix l’última. El principi és al mig.'); out.at(-1).turn = true; }
+  for (const n of marks.notes) n.el.remove(); marks.notes = out; $('names').append(...out.map(n => n.el)); sky.touch();
+}
 let skyTag = '', loading = false;
 async function loadSky() {
-  if (!sky || loading) return; const tag = JSON.stringify(snap.sky) + snap.titles.map(t => [t.sky, t.episodes?.map(e => e.sky).join()]).join(); if (tag === skyTag) return;
+  if (loading) return; const tag = JSON.stringify(snap.sky) + snap.titles.map(t => [t.sky, t.episodes?.map(e => e.sky).join()]).join(); if (tag === skyTag) return;
   loading = true;
   try {
     const list = (await get('/sky')).entries; skyTag = tag; const first = !measured.length, had = new Map(entries.map(e => [e.id, e.url]));
-    measured = list; place(first ? 0 : 1200);
+    measured = list; if (!sky) return render(); place(first ? 0 : 1200);
     const todo = list.filter(e => had.get(e.id) !== e.url || !sky.items.get(e.id)?.raw); let n = list.length - todo.length;
     const more = snap.sky.ready < snap.sky.total;
     const count = () => { reading = more && n >= list.length ? `Mesurant el cel: ${num(snap.sky.ready)} de ${num(snap.sky.total)} encodes` : n < list.length ? `Llegint estrelles: ${num(n)} de ${num(list.length)} encodes` : null; legend(); };
-    count(); const next = async () => { for (let e; (e = todo.shift());) { try { sky.setStars(e.id, await stars(e.url)); } catch (x) { notice(x.message); } n++; count(); } };
+    count(); const next = async () => { for (let e; (e = todo.shift());) { try { sky.setStars(e.id, await stars(e.url)); if (route.page === 'inici') render(); } catch (x) { notice(x.message); } n++; count(); } };
     await Promise.all([next(), next(), next(), next()]); if (route.title) aim(0); render();
   } catch (e) { notice(e.message); } finally { loading = false; }
 }
@@ -271,34 +311,39 @@ function help(page) {
     keys([[['Espai'], 'escolta i atura'], [['←', '→'], 'mou el cursor, amb Maj més de pressa'], [[',', '.'], 'mou el so nou 1 ms, amb Maj 10 ms'], [['F'], 'ajusta’l al so del cursor'], [['+', '−'], 'apropa i allunya'], [['0'], 'tota la durada'], [['S'], 'superposades o separades'], [['Z'], 'desfés']])]
     : page === 'crops' ? ['Com es comparen els crops', [
       h('p', 'Cada crop és el tros de la imatge on l’encode difereix més de la font, a mida real. Comencen pel que difereix més.'),
-      words([['Diferència', 'Quant canvia de mitjana cada píxel, en nivells de 0 a 1.023. No diu si es nota: això ho has de veure tu.'], ['×48', 'La vista de diferència està amplificada 48 vegades. Un gris uniforme és gra; una silueta és detall perdut.'], ['Fosc', 'Zones on el VMAF és massa optimista. Mira-hi si hi ha bandes.']])],
-      keys([[['←', '→'], 'crop anterior i següent'], [['Espai'], 'alterna font i encode al mateix lloc'], [['1', '2', '3', '4'], 'manera de comparar'], [['0'], 'encaixa a la finestra'], [['Esc'], 'tanca']])]
+      words([['Cortina', 'A l’esquerra de la barra, la font; a la dreta, l’encode. Arrossega la barra o clica on la vols. Amb la imatge ampliada, arrossegar fora de la barra mou la imatge.'], ['Punt verd', 'Ja l’has mirat. Un cercle groc, encara no.'], ['Diferència', 'Quant canvia de mitjana cada píxel, en tant per cent de tot el que pot canviar. No diu si es nota: això ho has de veure tu.'], ['×48', 'La vista de diferència està amplificada 48 vegades. Un gris uniforme és gra; una silueta és detall perdut.'], ['Fosc', 'Zones on el VMAF és massa optimista. Mira-hi si hi ha bandes.']])],
+      keys([[['←', '→'], 'crop anterior i següent'], [['Espai'], 'alterna font i encode al mateix lloc'], [['1', '2', '3', '4'], 'manera de comparar'], [['Roda'], 'amplia i redueix'], [['+', '−'], 'amplia i redueix'], [['Maj', '←', '→', '↑', '↓'], 'mou la imatge ampliada'], [['0'], 'encaixa a la finestra'], [['Esc'], 'tanca']])]
+    : page === 'mira' ? ['Com es mira un vídeo', [
+      h('p', 'Es reprodueix el fitxer de l’encode mateix. La línia de sota diu si el que veus en difereix, i per què.'),
+      words([['Barra', 'És tot el vídeo. Cada punt és un frame. Com més avall penja, més s’hi perd; a partir de VMAF 70 ja no baixa més. Els triangles grocs són els moments dels crops. Clica-hi per anar-hi.'], ['Colors', 'Blau, 95 o més: molt fidel a la font. Crema, 90 o més: també bé. Taronja, per sota de 90: s’hi pot notar. Vermell, per sota de 85: s’hi perd detall.'], ['Escena fluixa', 'Una escena amb algun frame per sota de VMAF 90. Les fletxes hi van un segon abans, perquè la vegis venir.'], ['Clic', 'Damunt la imatge, reprodueix i atura. Dos clics, pantalla completa.']])],
+      keys([[['Espai'], 'reprodueix i atura'], [['←', '→'], 'mou 5 segons'], [['Maj', '←', '→'], 'mou 30 segons'], [['[', ']'], 'escena fluixa anterior i següent'], [[',', '.'], 'frame anterior i següent'], [['F'], 'pantalla completa'], [['M'], 'sense so'], [['Esc'], 'tanca']])]
     : ['Com es llegeix el cel', [
       h('p', 'Cada estrella és un frame d’un encode teu, amb el VMAF que va mesurar la verificació. Un encode en marxa hi creix en gris: aquells frames encara no s’han mesurat.'), skySketch(),
-      words([['Color', 'Blau i blanc, fidel a la font. Taronja i vermell, hi ha pèrdua.'], ['Alçada', 'El pla de la galàxia és VMAF 95. Les escenes que no hi arriben pengen per sota.'], ['Volta', 'Un episodi, o 15 minuts de pel·lícula, del centre cap enfora. El que es repeteix a cada episodi, com l’opening, dibuixa un braç.'], ['Camí de punts', 'El que encara no té estrelles: el que falta d’un encode, o un títol que espera a la cua.'],
+      words([['Color', 'Blau, VMAF 95 o més: molt fidel a la font. Crema, 90 o més: també bé. Taronja, per sota de 90: s’hi pot notar. Vermell, per sota de 85: s’hi perd detall.'], ['Alçada', 'El pla de la galàxia és VMAF 95. Les escenes que no hi arriben pengen per sota.'], ['Volta', 'Un episodi, o 15 minuts de pel·lícula, del centre cap enfora. El que es repeteix a cada episodi, com l’opening, dibuixa un braç.'], ['Camí de punts', 'El que encara no té estrelles: el que falta d’un encode, o un títol que espera a la cua.'],
         ['Gruix', 'Com més moviment té l’escena, més s’escampen les estrelles.'], ['Llum', 'Els frames per sota de 95 són més grossos i brillen més, perquè no s’amaguin.'], ['Números', 'Les escenes més fluixes, en el mateix ordre que a la llista.'], ['Carta', 'Les mateixes estrelles en un gràfic: temps i VMAF. Els triangles són crops: clica’ls.']])],
-      keys([[['Arrossega'], 'mou el cel'], [['Maj', 'Arrossega'], 'gira’l'], [['Roda'], 'apropa i allunya'], [['C'], 'canvia entre Cel i Carta'], [['Esc'], 'puja un nivell'], [['0'], 'torna a enquadrar'], [['[', ']'], 'escena fluixa anterior i següent'], [['A'], 'Ara'], [['N'], 'nou títol'], [['L'], 'vista de lluny'], [['/'], 'cerca']])];
+      [keys([[['Arrossega'], 'mou el cel'], [['Maj', 'Arrossega'], 'gira’l'], [['Roda'], 'apropa i allunya'], [['C'], 'canvia entre Cel i Carta'], [['Esc'], 'puja un nivell'], [['0'], 'torna a enquadrar'], [['[', ']'], 'escena fluixa anterior i següent'], [['A'], 'inici'], [['N'], 'nou títol'], [['L'], 'vista de lluny'], [['/'], 'cerca']]), h('h3', 'Paraules'), words([['Encode', 'El vídeo ja comprimit.'], ['CRF', 'La qualitat que es demana. Com més baix, més qualitat i més pes.'], ['VMAF', 'Quant s’assembla l’encode a la font, de 0 a 100.'], ['SSIMULACRA2', 'Una altra mesura de semblança, amb una altra escala: els dos números no es comparen.'], ['Chunk', 'Un tros del vídeo que es comprimeix per separat.'], ['Crop', 'Un tros d’imatge per comparar font i encode.'], ['Retall', 'Treure les franges negres de la font.']])]];
   dialog(title, h('button.btn.shut', { onclick: () => $('dialog').close() }, 'Tanca'), h('div.two', h('div', left), h('div', h('h3', 'Teclat i ratolí'), right)));
 }
 function key(e) {
   if (e.ctrlKey || e.metaKey || e.altKey || $('dialog').open) return;
-  const typing = /^(SELECT|TEXTAREA)$/.test(e.target.tagName) || (e.target.tagName === 'INPUT' && !/^(checkbox|radio)$/.test(e.target.type));
+  const typing = /^(SELECT|TEXTAREA)$/.test(e.target.tagName) || (e.target.tagName === 'INPUT' && !/^(checkbox|radio)$/.test(e.target.type) && !(route.page === 'mira' && e.target.type === 'range'));
   if (e.key === 'Escape') { if (typing) return e.target.blur(); if (document.body.classList.contains('far')) return far(false); e.preventDefault(); return up(); }
   if (typing) return;
   const k = e.key.toLowerCase();
   if (k === '?') { e.preventDefault(); return help(route.page); }
   if (route.page === 'crops') return crops.key(e);
+  if (route.page === 'mira') return player.press(e);
   if (e.target.closest?.('form')) return;                                              // a letter there must not leave the form
   if (document.body.classList.contains('audio')) return void benchKey(e);              // here every key belongs to the waves
   if (k === 'c' && route.page === 't') carta($('to-carta').getAttribute('aria-pressed') !== 'true');
   else if (k === '0') aim();
   else if (k === 'a') location.hash = '#/'; else if (k === 'n') location.hash = '#/nou'; else if (k === 'l') far(!document.body.classList.contains('far'));
-  else if (k === '/') { if (route.page !== 'ara') location.hash = '#/'; setTimeout(() => $('search')?.focus(), 60); }
+  else if (k === '/') { if (route.page !== 'ara' && route.page !== 'inici') location.hash = '#/'; setTimeout(() => $('search')?.focus(), 60); }
   else if (k === '[' || k === ']') { const b = [...document.querySelectorAll('.moments button')], i = b.findIndex(x => x.dataset.k === 'w' + route.frame); b[i < 0 ? 0 : (i + (k === ']' ? 1 : -1) + b.length) % b.length]?.click(); }
   else return;
   e.preventDefault();
 }
-function far(on) { if (on && dirty()) return void (location.hash = '#/'); document.body.classList.toggle('far', on); if (on && route.page !== 'ara') location.hash = '#/'; $('far-view').hidden = !on; farView(); stage(); setTimeout(() => { inset(); aim(900); }, 60); }
+function far(on) { if (on && dirty()) return void (location.hash = '#/cel'); document.body.classList.toggle('far', on); if (on && route.page !== 'ara') location.hash = '#/cel'; $('far-view').hidden = !on; farView(); stage(); setTimeout(() => { inset(); aim(900); }, 60); }
 /** Read from the sofa: what is running, how far, when it ends, and at most one thing that went wrong. */
 function farView() {
   const el = $('far-view'); if (el.hidden || !snap) return; const a = snap.active[0], todo = pending(snap).filter(p => !app.hidden(p.key)), bad = todo.filter(p => p.kind === 'bad'), after = !snap.queue.paused && snap.queue.items.find(i => i.state === 'waiting'), name = i => titleOf(i)?.name ?? '';
@@ -310,21 +355,27 @@ function farView() {
 // ---- start ----
 let told = '';
 function onSnapshot(s) {
-  if (down) { down = false; notice(null); } if (!s) return;
-  const first = !snap; snap = s;
-  const news = s.alerts.filter(a => a.level === 'bad').map(a => `${titleOf(a.titleId)?.name}: ${lower(a.text)}`).join('. '); if (news !== told) { told = news; if (!first && news) say(news); }
+  if (down) { down = false; lasting('down', null); } if (!s) { if (snap) { loadDetail(); loadSky(); } return; }        // nothing new, but what could not be read before is asked for again
+  const first = !snap; snap = s; tell(s, pending(s));
+  const news = s.alerts.filter(a => a.level === 'bad').map(a => a.titleId ? `${titleOf(a.titleId)?.name}: ${lower(a.text)}` : a.text.replace(/\.$/, '')).join('. '); if (news !== told) { told = news; if (!first && news) say(news); }
   if (first) navigate(); else { render(); loadDetail(); } place(1200); loadSky(); farView();
 }
-function onDown() { if (!snap) $('sheet').replaceChildren(h('h1', 'Firmament no respon'), h('p.muted', 'No s’ha pogut llegir res del servidor. Ho torno a provar cada pocs segons; si no torna, engega firmament.cmd.')); if (!down) { down = true; notice(`Firmament no respon. Un encode en marxa continua igualment.${snap ? ` Dades de les ${new Date(snap.now * 1000).toLocaleTimeString('ca', { hour: '2-digit', minute: '2-digit' })}.` : ''}`, 0); } }
+function onDown(e) {
+  const said = e.status ? `Firmament no ha pogut llegir l’estat. ${e.message}` : 'Firmament no respon.', next = e.status ? 'Ho torno a provar cada pocs segons.' : 'Ho torno a provar cada pocs segons; si no torna, torna a obrir Firmament.';
+  if (!snap) $('sheet').replaceChildren(h('h1', e.status ? 'No s’ha pogut llegir l’estat' : 'Firmament no respon'), h('p.muted', `${e.status ? e.message + ' ' : ''}${next}`));
+  if (down !== said) { down = said; lasting('down', `${said} Un encode en marxa continua igualment.${snap ? ` Dades de les ${new Date(snap.now * 1000).toLocaleTimeString('ca', { hour: '2-digit', minute: '2-digit' })}.` : ''}`); }
+}
 
 try {
-  sky = new Sky($('sky'), { draw: m => marks?.draw(m), lost: () => notice('S’ha perdut la targeta gràfica. El tauler continua funcionant.', 0), restored: () => { notice(null); sky.touch(); } });
+  sky = new Sky($('sky'), { draw: m => marks?.draw(m), lost: () => lasting('gpu', 'S’ha perdut la connexió amb la targeta gràfica. El tauler continua funcionant.'), restored: () => { lasting('gpu', null); sky.touch(); } });
   marks = new Marks($('marks'), $('names'), sky, t => { location.hash = link(t); }); bindSky();
-} catch { $('foot').hidden = true; notice('El cel no es pot dibuixar aquí. Tot el que cal és al tauler.', 0); }
-$('to-cel').onclick = () => carta(false); $('to-carta').onclick = () => carta(true); $('help-btn').onclick = () => help(route.page); $('far-btn').onclick = () => far(true);
+} catch { $('foot').hidden = true; lasting('gpu', 'El cel no es pot dibuixar aquí. Tot el que cal és al tauler.'); }
+$('to-cel').onclick = () => carta(false); $('to-carta').onclick = () => carta(true); $('help-btn').onclick = () => help(route.page); document.querySelector('#top .brand').prepend(spiral(2, 30, 90)); $('far-btn').onclick = () => far(true); $('notes-btn').onclick = () => { store.set('notes', store.get('notes') === 'off' ? 'on' : 'off'); notes(); };
+document.querySelector('.skip').onclick = e => { e.preventDefault(); (route.page === 'crops' ? crops.view : route.page === 'mira' ? player.video : $('sheet'))?.focus(); };      // its address would be read as a page
+$('dialog').addEventListener('close', () => { const from = $('dialog').from, act = document.activeElement; if (from && !from.isConnected && (act === document.body || $('dialog').contains(act))) twins($('sheet'), keyOf(from))[0]?.focus({ preventScroll: true }); });      // the button that opened it may have been drawn again
 addEventListener('beforeunload', e => { if (dirty()) e.preventDefault(); });
 $('sheet').addEventListener('pointerdown', () => { pressed = true; }); for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => setTimeout(() => { pressed = false; if (waiting) { waiting = false; render(); } }, 0));
-addEventListener('hashchange', navigate); addEventListener('keydown', key); addEventListener('resize', () => { inset(); aim(0); stage(); });
+addEventListener('up', e => { if (route.page === 'audio' && route.up !== e.detail) { route.up = e.detail; crumbs(); } }); addEventListener('hashchange', navigate); addEventListener('keydown', key); addEventListener('resize', () => { if (route.page === 'inici') render(); inset(); aim(0); stage(); });
 new ResizeObserver(inset).observe($('sheet')); $('sheet').addEventListener('transitionend', e => { if (e.target === $('sheet')) { inset(); aim(500); } }); inset();
 poll = watch(onSnapshot, onDown);
 if (new URLSearchParams(location.search).has('debug')) window.firmament = { sky, get snap() { return snap; } };

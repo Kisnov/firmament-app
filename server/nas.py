@@ -11,12 +11,13 @@ from pathlib import Path, PurePath
 import shutil
 import threading
 import time
+import uuid
 
 from . import check
-from .base import Error, ident, read, safe, write
+from .base import Error, ident, read, restore, safe, write
 from .runs import require
 from .sources import PROFILES
-from .system import fresh, writing
+from .system import fresh, move_new, writing
 
 IN, OUT = "per-fer", "fets"
 SETTLE = 180       # a file is whole when nothing has changed for this long
@@ -24,6 +25,7 @@ PART = ".firmament.part"  # a temporary name nobody else uses, so it can always 
 TRIES = 5          # an error nobody can name (a network, a virus scanner) gets this many ticks
 BLOCK = 8 << 20
 BACK = 64 << 20    # what a cut copy writes again: its last blocks may be missing
+QUIET = 120        # seconds between looks when there is nothing in per-fer: it lets the disks of the NAS sleep a little more
 ROOM = 20 * 10**9  # left free on the local disk, besides the room the encode needs
 VIDEO = (".mkv", ".mp4", ".m2ts", ".ts", ".iso", ".avi", ".m4v")
 
@@ -45,18 +47,36 @@ def sha(path, tell):
     return total.hexdigest()
 
 
+def temporary(target, mine=""):
+    """The temporary name beside it. mine: another computer may be sending the same title to the same NAS."""
+    end = (mine and "." + mine) + PART
+    name = target.name + end
+    if len(name.encode()) > 255:
+        name = hashlib.sha256(target.name.encode()).hexdigest() + end
+    return target.with_name(name)
+
+
 def copy(source, part, resume, tell):
+    """Returns the hash of the source, or None when it went on from what was there."""
     start = max(0, part.stat().st_size - BACK) if resume and part.exists() else 0
     with source.open("rb") as a, part.open("r+b" if start else "wb") as b:
         a.seek(start)
         b.seek(start)
         b.truncate()
+        total, saved = None if start else hashlib.sha256(), start
         while data := a.read(BLOCK):
             b.write(data)
             start += len(data)
+            if total:
+                total.update(data)
+            if start - saved >= BACK:  # what is before BACK is trusted after a power cut
+                b.flush()
+                os.fsync(b.fileno())
+                saved = start
             tell(start)
         b.flush()
         os.fsync(b.fileno())
+    return total and total.hexdigest()
 
 
 def stamp(path):
@@ -87,8 +107,11 @@ class Nas:
 
     def __init__(self, root, state, titles=None):
         self.root, self.titles = root, titles
-        self.file = safe(state, state / "nas.json")
-        self.data = dict(dict(share=None, paused=False, taken={}, sent={}), **read(self.file, {}))
+        self.file, self.lost = safe(state, state / "nas.json"), []
+        saved = restore(self.file, {}, "la configuració del NAS", self.lost)
+        self.data = dict(dict(share=None, paused=False, taken={}, sent={}, me=uuid.uuid4().hex[:8]), **saved)
+        if saved and "me" not in saved and any(isinstance(x, dict) and x.get("state") == "copying" for x in self.data["sent"].values()):
+            self.data["me"] = ""  # a copy half way keeps the name it had
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.seen, self.trouble, self.tries = {}, {}, {}
@@ -156,7 +179,14 @@ class Nas:
                 path = Path(share)
                 require(path.is_absolute() and ".." not in path.parts and not share.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")),
                         "Escriu el camí sencer, com " + ("\\\\NAS\\data\\encodes." if os.name == "nt" else "/mnt/nas/encodes."))
-                require(not path.is_relative_to(self.root) and not self.root.is_relative_to(path),
+                real, root = path, self.root.resolve()
+                try:
+                    real = path.resolve(strict=True)
+                    if path.is_symlink() or path.is_junction():  # inside, links are not followed
+                        share = str(real)
+                except OSError:
+                    pass  # it is away: it will be said
+                require(not any(a.is_relative_to(b) for p in (path, real) for r in (self.root, root) for a, b in ((p, r), (r, p))),
                         "La carpeta del NAS no pot ser dins de l’espai de treball, ni contenir-lo.")
             if share != self.data["share"]:
                 self.state, self.rows, self.held, self.seen_at = "checking" if share else "off", [], None, None
@@ -204,7 +234,9 @@ class Nas:
             elif item := next((i for i in items if i["state"] == "next"), None):
                 self.take(share, item)
             else:
+                self.every = 30 if self.rows else QUIET
                 return
+            self.every = 30
             self.wake.set()  # there may be another one
         except Paused:
             pass
@@ -255,42 +287,54 @@ class Nas:
             for entry in sorted(folder.iterdir(), key=lambda p: p.name.casefold()):
                 if hidden(entry.name):
                     continue
-                files = [p for p in sorted(entry.rglob("*")) if not any(map(hidden, p.relative_to(entry).parts)) and p.is_file()
-                         ] if entry.is_dir() else [entry]
-                videos = [p for p in files if p.suffix.lower() in VIDEO]
-                row = dict(name=entry.name, profile=folder.name, series=entry.is_dir(), count=0, size=0, state="next", reason=None, files=[])
-                for path in videos:
-                    if path.suffix.lower() != ".mkv":
-                        row.update(state="problem", reason="Només es poden encodar fitxers MKV.", count=len(videos))
-                        break
-                    rel, mark = path.relative_to(share).as_posix(), stamp(path)
-                    known = self.data["taken"].get(rel, {})
-                    if known.get("done") and [known["size"], known["mtime"]] == mark:
-                        continue
-                    before, since = self.seen.get(rel, (None, now))
-                    here[rel] = mark, since if before == mark else now
-                    row["files"].append((rel, mark))
-                    row.update(count=row["count"] + 1, size=row["size"] + mark[0])
-                    if now - here[rel][1] < SETTLE:
-                        row["state"] = "settling"
-                if not row["count"]:
-                    continue
-                key = f"{folder.name}/{entry.name}"
-                if row["state"] != "problem" and key in self.trouble:
-                    row.update(state="problem", reason=self.trouble[key])
-                elif row["state"] == "next":
-                    parts = [self.local(rel, folder.name)[1] for rel, _ in row["files"]]
-                    need = 2 * row["size"] + ROOM - sum(p.stat().st_size for p in parts if p.exists())  # the copy, and as much again for the encode
-                    if free < need:
-                        row.update(state="room", reason=f"Falta espai al disc: calen {need / 1e9:.0f} GB lliures i n’hi ha {free / 1e9:.0f}.")
-                rows.append(row)
+                try:
+                    row = self.look(share, folder, entry, here, now, free)
+                except (OSError, Error) as exc:  # one that cannot be read does not stop the others
+                    if isinstance(exc, OSError) and not folder.is_dir():
+                        raise
+                    row = dict(name=entry.name, profile=folder.name, series=False, count=0, size=0, state="problem", files=[],
+                               reason=str(exc) if isinstance(exc, Error) else "No es pot llegir. Mira el nom i els permisos d’aquest fitxer al NAS.")
+                if row:
+                    rows.append(row)
         self.seen = here
         self.rows = [{k: v for k, v in r.items() if k != "files"} for r in rows]
         return rows
 
+    def look(self, share, folder, entry, here, now, free):
+        """The row of one film or series of per-fer, or None if nothing of it is new."""
+        files = [p for p in sorted(entry.rglob("*")) if not any(map(hidden, p.relative_to(entry).parts)) and p.is_file()
+                 ] if entry.is_dir() else [entry]
+        videos = [p for p in files if p.suffix.lower() in VIDEO]
+        row = dict(name=entry.name, profile=folder.name, series=entry.is_dir(), count=0, size=0, state="next", reason=None, files=[])
+        for path in videos:
+            if path.suffix.lower() != ".mkv":
+                row.update(state="problem", reason="Només es poden encodar fitxers MKV.", count=len(videos))
+                break
+            rel, mark = path.relative_to(share).as_posix(), stamp(path)
+            known = self.data["taken"].get(rel, {})
+            if known.get("done") and [known["size"], known["mtime"]] == mark:
+                continue
+            before, since = self.seen.get(rel, (None, now))
+            here[rel] = mark, since if before == mark else now
+            row["files"].append((rel, mark))
+            row.update(count=row["count"] + 1, size=row["size"] + mark[0])
+            if now - here[rel][1] < SETTLE:
+                row["state"] = "settling"
+        if not row["count"]:
+            return None
+        key = f"{folder.name}/{entry.name}"
+        if row["state"] != "problem" and key in self.trouble:
+            row.update(state="problem", reason=self.trouble[key])
+        elif row["state"] == "next":
+            parts = [self.local(rel, folder.name)[1] for rel, _ in row["files"]]
+            need = 2 * row["size"] + ROOM - sum(p.stat().st_size for p in parts if p.exists())  # the copy, and as much again for the encode
+            if free < need:
+                row.update(state="room", reason=f"Falta espai al disc: calen {need / 1e9:.0f} GB lliures i n’hi ha {free / 1e9:.0f}.")
+        return row
+
     def local(self, rel, profile):
         target = safe(self.root, self.root / "entrada" / PurePath(rel).relative_to(f"{IN}/{profile}"))
-        return target, target.with_name(target.name + PART)
+        return target, temporary(target)
 
     def take(self, share, item):
         done, profile, key = 0, item["profile"], f"{item['profile']}/{item['name']}"
@@ -309,13 +353,18 @@ class Nas:
                         return
                     target.parent.mkdir(parents=True, exist_ok=True)
                     self.note("taken", rel, record)
-                    copy(source, part, same, self.tell("in", item["name"], item["size"], done))
-                    if stamp(source) != mark:
-                        return  # somebody is still writing it: settle again
-                    require(part.stat().st_size == mark[0], "La còpia no té la mida de l’original.")
+                    for resume in (True, False) if same else (False,):  # as in give()
+                        exact = source.stat().st_mtime_ns
+                        whole = copy(source, part, resume, self.tell("in", item["name"], item["size"], done))
+                        if stamp(source) != mark or source.stat().st_mtime_ns != exact:
+                            return  # somebody is still writing it: settle again
+                        whole = whole or sha(source, self.tell("in", item["name"], item["size"], done, "check"))
+                        if equal := sha(part, self.tell("in", item["name"], item["size"], done, "check")) == whole:
+                            break
+                    require(equal, "La còpia no és igual que l’original.")
                     os.utime(part, (mark[1], mark[1]))  # its own date: a file of right now would look half copied
                     self.note("taken", rel, dict(record, whole=True))
-                    part.rename(target)
+                    move_new(part, target)
                 self.note("taken", rel, dict(record, done=True))
                 done += mark[0]
             self.tries.pop(key, None)
@@ -377,11 +426,11 @@ class Nas:
             if not sent["accept"]:
                 found = [f"{output.stem}: {p}" if len(parcel) > 1 else p for cfg, output, _ in parcel for p in check.problems(cfg, output)]
                 sent["warned"] = bool(found)  # only this can be sent all the same: a person has read it
-                require(not found, " ".join(found[:3]) + (f" I {len(found) - 3} avisos més." if len(found) > 3 else ""))
+                require(not found, " ".join(found[:3]) + (f" I {len(found) - 3} {'avís' if len(found) == 4 else 'avisos'} més." if len(found) > 3 else ""))
             files = []
             for _, output, place in parcel:
                 dest = safe(share, share / OUT / place)
-                files.append((output, output.stat().st_size, dest, safe(share, dest.with_name(dest.name + PART)), dest.exists()))
+                files.append((output, output.stat().st_size, dest, safe(share, temporary(dest, self.data["me"])), dest.exists()))
             text = self.root / "jobs" / name / "descripcion_es.txt"  # the release description goes beside the film, and before it
             note = files[0][2].with_suffix(".descripcion.txt") if len(parcel) == 1 and text.is_file() else None
             require(not (note and note.exists()) or note.read_bytes() == text.read_bytes(),
@@ -406,14 +455,14 @@ class Nas:
                 if not there:
                     ready.append((part, dest))
             if note and not note.exists():
-                part = safe(share, note.with_name(note.name + PART))
+                part = safe(share, temporary(note, self.data["me"]))
                 part.write_bytes(text.read_bytes())
                 ready.insert(0, (part, note))
             allowed()
             with self.lock:
                 self.still()
                 for part, dest in ready:  # all at the end: a series is there when it is whole
-                    part.rename(dest)
+                    move_new(part, dest)
                 mark("done")
         except (Error, KeyError, TypeError) as exc:
             mark("failed", str(exc) if isinstance(exc, Error) else "La configuració del títol no és completa.")

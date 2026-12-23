@@ -3,7 +3,7 @@ of the target source, by cross-correlation on the music/effects both mixes share
 usage:
   python audio_sync.py measure A TID_A REF TID_R JOBDIR [--step 30] [--win 20] [--thr 0.3] [--speed auto|1|25/23.976|..]
   python audio_sync.py apply   JOBDIR TID_A [--reencode]
-  python audio_sync.py verify  FILE TID REF TID_R JOBDIR [--step 60] [--tol 1] [--search 10]
+  python audio_sync.py verify  FILE TID REF TID_R JOBDIR [--step 60] [--tol 1] [--search 10] [--cuts=T:DELTA,...]
 TID = mkvmerge id = ffmpeg stream index (0 for a lone .flac/.ac3/.mka). Times below are on each file's own timeline.
 
 measure: speed ratio first (1, 25 vs 23.976 PAL, 24 vs 23.976...: the one with the best correlation), then the offset of
@@ -19,12 +19,15 @@ apply: writes JOBDIR/audio_sync_<TID>.mka on the REF timeline (mux it as is, no 
   * cuts, AC-3 / E-AC-3 (<= 5.1) -> source frames copied byte for byte + silence frames encoded with the same
     parameters; cut points move to frame boundaries: residual <= half a frame (16 ms at 1536 samples), reported.
   * speed change: lossless -> soxr resample -> FLAC. Lossy (or cuts in DTS core/AAC/...) = lossy -> lossy re-encode:
-    refused unless --reencode, which needs the user's decision (same codec and bitrate).
+    refused unless --reencode, which needs the user's decision (same codec and bitrate; DTS -> E-AC-3, see ENCODER).
 verify: offset of every high-correlation window over the whole film (k = 1), searched within +-SEARCH s (a whole-film
-  search finds repeats of the same music cue). OK if all are within --tol ms.
+  search finds repeats of the same music cue). OK if all are within --tol ms. Where nothing matches it looks over the whole
+  film too: two windows in a row at the same far offset are a stretch out of sync, not a repeat. --cuts (T = where the
+  cut is in FILE, DELTA = offset after it minus before, both s) also samples every piece and looks closely around each cut.
   Run it on the finished .mka (or the final mux) vs the REF track."""
-import argparse, hashlib, json, math, os, sys
+import argparse, copy, hashlib, json, math, os, sys
 from fractions import Fraction
+os.environ["OPENBLAS_NUM_THREADS"] = "1"   # its threads wait for one another in a loop: beside an encode, seconds became minutes
 import numpy as np
 from common import *
 
@@ -36,6 +39,11 @@ SPEEDS = {"1": 1.0, "25/23.976": 25 / NTSC, "23.976/25": NTSC / 25, "24/23.976":
 JUMP = 0.005                     # offsets closer than this are the same (true segments spread < 0.1 ms; slow drift chains)
 FRAMED = ("ac3", "eac3")
 LOSSLESS = ("flac", "truehd", "mlp", "alac", "wavpack", "tta")
+# ffmpeg's own Opus, Vorbis and DTS encoders are experimental and it has no MP3 one. DTS has no good one at all: E-AC-3.
+ENCODER = dict(opus="libopus", vorbis="libvorbis", mp3="libmp3lame", dts="eac3")
+MOVED = (".ts", ".m2ts", ".mp4", ".m4v", ".m4a")   # mkvmerge makes these begin at 0: not the clock ffmpeg shows
+# The clock of the file: holes in its timestamps become silence. Without it samples are counted as if they were joined.
+CLOCK = "aresample=async=1:min_hard_comp=0.01"
 
 
 def track(path, tid):
@@ -54,14 +62,17 @@ def track(path, tid):
     else:
         dur = float(s.get("duration") or probe(path, "-show_format")["format"]["duration"])
     codec, prof, rate = s["codec_name"], s.get("profile") or "", int(s["sample_rate"])
-    pad = int(s.get("initial_padding") or 0)
+    pad, first = int(s.get("initial_padding") or 0), min(fr)
+    # Encoder priming (MKV CodecDelay, E-AC-3 made by ffmpeg: 256 samples): the first packet is at -5.333 ms (stored
+    # rounded, -5 ms). ffmpeg 8 drops it, first decoded sample at 0; ffmpeg 6 decodes it, first sample at -5.333 ms.
+    primed = pad and pk and abs(first - min(pk)) < 0.0005
+    if primed and abs(first + pad / rate) < 0.001:
+        first = -pad / rate
     return dict(path=os.path.abspath(path), tid=tid, codec=codec, profile=prof, channels=s["channels"],
                 layout=s.get("channel_layout"), rate=rate, bits=int(s.get("bits_per_raw_sample") or 0),
                 bit_rate=int(s.get("bit_rate") or tags.get("BPS") or 0), duration=dur, lang=tags.get("language", "und"),
-                # decoded sample 0 sits at the first decoded frame pts. Encoder priming (MKV CodecDelay, E-AC-3 made
-                # by ffmpeg: 256 samples) is dropped by decoders: first packet at -5.333 ms (stored rounded, -5 ms),
-                # first decoded sample at 0. first_pkt = exact start of frame 0, for frame-exact cuts.
-                origin=max(min(fr), 0.0), first_pkt=min(fr) - pad / rate if pad else (min(pk) if pk else min(fr)),
+                # origin = decoded sample 0. first_pkt = exact start of frame 0, for frame-exact cuts.
+                origin=first, first_pkt=first if primed else first - pad / rate if pad else (min(pk) if pk else first),
                 lossless=codec in LOSSLESS or codec.startswith("pcm_") or (codec == "dts" and "MA" in prof))
 
 
@@ -70,7 +81,7 @@ def desc(t):
             f" | starts {t['origin'] * 1000:.1f} ms | {t['duration'] / 60:.2f} min")
 
 
-def pcm(tracks, jobdir):
+def pcm(tracks, jobdir, clock):
     """Mono 8 kHz float32 of each track, decoded from the start (sample-exact; -ss seeks are not), cached in
     JOBDIR/audio_sync_cache (one ffmpeg pass per file: a UHD remux is read once for all its tracks).
     Front L+R only (channels 0+1 in every standard layout), not a full downmix: in 5.1/7.1 the dialogue is mostly in
@@ -79,24 +90,26 @@ def pcm(tracks, jobdir):
     downmix, same offsets. Only when both tracks are multichannel (see the end of this function).
     The full downmix is decoded too (same pass) for locating cuts: there the dialogue helps (a dub follows the
     lip-sync); with L+R only, the 6.4 s synthetic cut moved from 149.9 to 146.9 s (truth 150.0) and 1-frame cuts
-    lost their waveform evidence. Returns [(L+R, downmix)] per track."""
+    lost their waveform evidence. Returns [(L+R, downmix)] per track.
+    clock: for each track, whether holes in its timestamps count (CLOCK). Not for a track to be cut: apply counts samples."""
     cache = os.path.join(jobdir, "audio_sync_cache"); os.makedirs(cache, exist_ok=True)
     files, todo = [], {}
-    for t in tracks:
+    for t, held in zip(tracks, clock):
         st = os.stat(t["path"])
-        key = hashlib.sha1(f"{t['path']}|{st.st_size}|{st.st_mtime_ns}|{t['tid']}".encode()).hexdigest()[:12]
+        key = hashlib.sha1(f"{t['path']}|{st.st_size}|{st.st_mtime_ns}|{t['tid']}|{held}".encode()).hexdigest()[:12]
         pair = tuple(os.path.join(cache, f"{key}_{t['tid']}_{m}.f32") for m in ("lr", "mix")); files.append(pair)
-        if not all(map(os.path.exists, pair)) and pair not in [x[1] for x in todo.get(t["path"], [])]:
-            todo.setdefault(t["path"], []).append((t, pair))
+        if not all(map(os.path.exists, pair)) and pair not in [x[2] for x in todo.get(t["path"], [])]:
+            todo.setdefault(t["path"], []).append((t, held, pair))
     for path, items in todo.items():
-        log(f"decoding {os.path.basename(path)} tracks {[t['tid'] for t, _ in items]} ({SR} Hz)", LOG)
+        log(f"decoding {os.path.basename(path)} tracks {[t['tid'] for t, *_ in items]} ({SR} Hz)", LOG)
         args = [FFMPEG, "-hide_banner", "-v", "error", "-y", "-i", path]
-        for t, (lr, mix) in items:
-            pan = ["-af", "pan=mono|c0=0.5*c0+0.5*c1"] if t["channels"] >= 2 else ["-ac", "1"]
-            for fn, how in ((lr, pan), (mix, ["-ac", "1"])):
-                args += ["-map", f"0:{t['tid']}", *how, "-ar", str(SR), "-f", "f32le", fn + ".tmp"]
+        for t, held, (lr, mix) in items:
+            hold = [CLOCK] if held else []
+            pan = ["pan=mono|c0=0.5*c0+0.5*c1"] if t["channels"] >= 2 else []
+            for fn, how in ((lr, hold + pan), (mix, hold)):
+                args += ["-map", f"0:{t['tid']}", *(["-af", ",".join(how)] if how else []), "-ac", "1", "-ar", str(SR), "-f", "f32le", fn + ".tmp"]
         run(args)
-        for _, pair in items:
+        for *_, pair in items:
             for fn in pair:
                 os.replace(fn + ".tmp", fn)
     # L+R only when BOTH have a centre (>= 6 ch). A 2.0 dub is a fold-down: its L/R carry the centre and surrounds,
@@ -118,6 +131,11 @@ class Sig:
         n = len(x) // DEC * DEC
         self.c = x[:n].reshape(-1, DEC).mean(1, dtype=np.float64)     # 1 kHz (boxcar low-pass, same on both sides)
         self.rms = float(np.sqrt(np.mean(self.c ** 2))) or 1.0
+
+    def flipped(self):
+        """The same track with its polarity inverted: it sounds alike and never correlates."""
+        new = copy.copy(self); new.f, new.mix, new.c = -self.f, -self.mix, -self.c
+        return new
 
     def seg(self, t, d, k=1.0, rate=SR, mix=False):
         """(content from own time t lasting d s resampled to the REF timescale, its exact start time) or None."""
@@ -144,18 +162,24 @@ class Ref(Sig):
     def search(self, w, near=None, span=None):
         """Best start (REF time) of coarse window w anywhere in the REF (or within +-span s of REF time near)
         + normalised correlation."""
-        L = len(w); w = w - w.mean(); ww = float(w @ w)
-        c = np.fft.irfft(self.F * np.conj(np.fft.rfft(w, self.nfft)), self.nfft)[:len(self.c) - L + 1]
-        e = self.e[L:] - self.e[:-L]
-        nc = c / np.sqrt(np.maximum(e, 1e-3 * e.mean()) * ww)        # floor: near-silent REF stretches
-        if span is not None:
-            j0, j1 = max(int((near - span - self.origin) * CR), 0), max(int((near + span - self.origin) * CR) + 1, 1)
-            nc[:j0] = -1; nc[j1:] = -1
+        L = len(w); w = w - w.mean(); ww = float(w @ w); j0 = 0
+        if span is None:
+            c = np.fft.irfft(self.F * np.conj(np.fft.rfft(w, self.nfft)), self.nfft)[:len(self.c) - L + 1]
+            e = self.e[L:] - self.e[:-L]
+        else:
+            j0, j1 = max(int((near - span - self.origin) * CR), 0), int((near + span - self.origin) * CR) + 1
+            r = self.c[j0:max(j1, 0) + L]
+            if len(r) < L:
+                return near, 0.0
+            n = 1 << len(r).bit_length()
+            c = np.fft.irfft(np.fft.rfft(r, n) * np.conj(np.fft.rfft(w, n)), n)[:len(r) - L + 1]
+            e = self.e[j0 + L:j0 + len(r) + 1] - self.e[j0:j0 + len(c)]
+        nc = c / np.sqrt(np.maximum(e, 1e-3 * self.e[-1] / len(self.c) * L) * ww)        # floor: near-silent REF stretches
         j = int(np.argmax(nc)); best = float(nc[j])
         # Tonal/periodic content (a held note: a film, 28:38, corr 0.98 at +208 ms and -0.72 at the true lag) has many
         # equal peaks: a window whose second peak (> 50 ms away) reaches 90% of the best tells nothing -> corr 0.
         nc[max(j - 50, 0):j + 51] = -1
-        return self.origin + j / CR, best if nc.max() < 0.9 * best else 0.0
+        return self.origin + (j0 + j) / CR, best if nc.max() < 0.9 * best else 0.0
 
 
 def refine(A, R, ta, k, off, win, span=0.01):
@@ -356,15 +380,22 @@ def ms(x):
 def measure(a):
     At, Rt = track(a.A, a.tid_a), track(a.ref, a.tid_r)
     log(f"A   {desc(At)}", LOG); log(f"REF {desc(Rt)}", LOG)
-    xa, xr = pcm([At, Rt], a.jobdir)
+    xa, xr = pcm([At, Rt], a.jobdir, (False, True))
     A, R = Sig(xa, At["origin"]), Ref(xr, Rt["origin"]); R.prep(a.win * 1.1)
+    inverted = False
     log(f"duration ratio REF/A = {R.dur / A.dur:.5f} (25/23.976 = {25 / NTSC:.5f}, 24/23.976 = {24 / NTSC:.5f})", LOG)
     if a.speed == "auto":
         probes = A.origin + np.linspace(0.05, 0.95, 12) * (A.dur - 2 * a.win)
-        sc = {}
-        for name, k in SPEEDS.items():
-            c = [w["corr"] for w in scan(A, R, k, probes, a.win, a.thr)]
-            sc[name] = float(np.percentile(c, 75)) if c else 0.0      # upper quartile: dialogue windows score low
+
+        def scores(A):
+            c = {name: [w["corr"] for w in scan(A, R, k, probes, a.win, a.thr)] for name, k in SPEEDS.items()}
+            return {name: float(np.percentile(v, 75)) if v else 0.0 for name, v in c.items()}  # upper quartile: dialogue windows score low
+        sc = scores(A)
+        if max(sc.values()) < a.thr:
+            other = scores(A.flipped())
+            if max(other.values()) >= a.thr:
+                log("INVERTED: A has the opposite polarity of the REF. Compared the other way round; the track is not changed", LOG)
+                A, sc, inverted = A.flipped(), other, True
         log("speed scores (corr, upper quartile of 12 windows): " + ", ".join(f"{n} {v:.2f}" for n, v in sc.items()), LOG)
         name = max(sc, key=sc.get)
         if sc[name] < a.thr:
@@ -404,7 +435,7 @@ def measure(a):
     pieces[0]["a0"] = A.origin
     for i, c in enumerate(cuts):
         pieces[i]["a1"], pieces[i + 1]["a0"] = c["a1"], c["a0"]
-    plan = dict(a=At, ref=Rt, speed=name, k=k, win=a.win, step=a.step, thr=a.thr, segments=segs, cuts=cuts,
+    plan = dict(a=At, ref=Rt, speed=name, k=k, inverted=inverted, win=a.win, step=a.step, thr=a.thr, segments=segs, cuts=cuts,
                 pieces=pieces, windows=[dict(w, off=round(w["off"] * 1000, 3), corr=round(w["corr"], 3)) for w in wins])
     fn = os.path.join(a.jobdir, f"audio_sync_{a.tid_a}.json")
     json.dump(plan, open(fn, "w", encoding="utf-8"), indent=1)
@@ -550,6 +581,20 @@ def build_framed(plan, out):
     return worst
 
 
+def first_packet(path, tid):
+    rows = probe(path, "-select_streams", str(tid), "-read_intervals", "%+#8", "-show_entries", "packet=pts_time")["packets"]
+    return min(float(p["pts_time"]) for p in rows if p.get("pts_time") not in (None, "N/A"))
+
+
+def bitrate(t):
+    """b/s of a lossy track. When the file does not say it (AAC in an MKV without statistics), from its first 10 minutes."""
+    if t["bit_rate"]:
+        return t["bit_rate"]
+    rows = [p for p in probe(t["path"], "-select_streams", str(t["tid"]), "-read_intervals", "%+600", "-show_entries",
+                             "packet=size,duration_time")["packets"] if p.get("duration_time") not in (None, "N/A")]
+    return round(sum(int(p["size"]) for p in rows) * 8 / sum(float(p["duration_time"]) for p in rows) / 1000) * 1000
+
+
 def apply(a):
     plan = json.load(open(os.path.join(a.jobdir, f"audio_sync_{a.tid_a}.json"), encoding="utf-8"))
     t, k, pieces = plan["a"], plan["k"], plan["pieces"]
@@ -558,9 +603,17 @@ def apply(a):
     tol = 1
     if len(pieces) == 1 and k == 1.0:
         d = round(pieces[0]["off"] * 1000)
-        run([MKVMERGE, "-q", "-o", out, "-D", "-S", "-B", "-M", "-T", "--no-chapters", "--no-global-tags",
-             "-a", str(t["tid"]), "--sync", f"{t['tid']}:{d}", t["path"]])
-        log(f"  lossless: mkvmerge --sync {t['tid']}:{d} (residual {d - pieces[0]['off'] * 1000:+.2f} ms)", LOG)
+        copy_at = lambda ms: run([MKVMERGE, "-q", "-o", out, "-D", "-S", "-B", "-M", "-T", "--no-chapters", "--no-global-tags",
+                                  "-a", str(t["tid"]), "--sync", f"{t['tid']}:{ms}", t["path"]])
+        used, want = d, pieces[0]["off"] * 1000
+        copy_at(0 if t["path"].lower().endswith(MOVED) else d)
+        if t["path"].lower().endswith(MOVED):
+            moved = first_packet(out, 0) - first_packet(t["path"], t["tid"])
+            log(f"  mkvmerge moves this container by {ms(moved)}: undone", LOG)
+            want -= moved * 1000
+            used = round(want)
+            copy_at(used)
+        log(f"  lossless: mkvmerge --sync {t['tid']}:{used} (residual {used - want:+.2f} ms)", LOG)
     elif t["lossless"]:
         if t["codec"].startswith("pcm_"):
             ca = ["-c:a", t["codec"]]
@@ -583,8 +636,11 @@ def apply(a):
     elif t["codec"] in FRAMED and k == 1.0 and t["channels"] <= 6:
         tol = math.ceil(build_framed(plan, out) + 1)
     elif a.reencode:
-        log(f"  RE-ENCODE (lossy -> lossy, user decision): {t['codec']} {t['bit_rate'] // 1000} kb/s", LOG)
-        build_pcm(plan, out, ["-c:a", t["codec"], "-b:a", str(t["bit_rate"])])
+        codec, rate = ENCODER.get(t["codec"], t["codec"]), bitrate(t)
+        if codec == "eac3" and t["channels"] > 6:
+            raise SystemExit("more than 5.1 channels: there is no encoder for this track")
+        log(f"  RE-ENCODE (lossy -> lossy, user decision): {t['codec']} -> {codec} {rate // 1000} kb/s", LOG)
+        build_pcm(plan, out, ["-c:a", codec, "-b:a", str(rate)])
     else:
         raise SystemExit(f"{t['codec']} with {'a speed change' if k != 1.0 else 'cuts'} needs a lossy -> lossy "
                          "re-encode: ask the user, then run apply with --reencode")
@@ -592,27 +648,85 @@ def apply(a):
         f"{plan['ref']['tid']} \"{a.jobdir}\" --tol {tol}", LOG)
 
 
+def elsewhere(F, R, wins, win, thr):
+    """Windows that match nothing nearby, looked for over the whole REF: a run of them (>= 2, no good one between) at one
+    and the same offset is a stretch out of sync by that much. A repeated cue gives a lone window, or offsets that differ."""
+    run, found = [], []
+    for w in [*wins, None]:
+        if w and not w["good"]:
+            run += [x for x in scan(F, R, 1.0, [w["t"]], win, thr) if x["good"]]
+            continue
+        for x in run:
+            if sum(abs(x["off"] - y["off"]) < JUMP for y in run) >= 2:
+                found.append(x)
+        run = []
+    return found
+
+
+def misplaced(F, R, cut, delta, thr, reach=30.0, W=2.0, ST=0.5):
+    """A cut some seconds away from its place: what lies between belongs to the offset of the other side of it. 2 s windows
+    outwards from the cut, up to where the sound is right again. One window that shows it, or None (< ~3.5 s, or no evidence)."""
+    for start, step, off in ((cut - W, -ST, delta), (cut + max(delta, 0), ST, -delta)):
+        wrong, right = [], 0
+        for t in start + step * np.arange(int(reach / ST)):
+            here, there = ((lambda f: f[1] if f else 0.0)(refine(F, R, t, 1.0, o, W, 0.005)) for o in (0.0, off))
+            if max(here, there) < thr or abs(here - there) < 0.1:
+                continue
+            if there > here:
+                wrong.append(dict(t=round(float(t), 3), off=off, corr=there, good=True)); right = 0
+            else:
+                right += 1
+                if right == 2:
+                    break
+        if len(wrong) >= 4:
+            return wrong[len(wrong) // 2]
+    return None
+
+
 def verify(a):
     Ft, Rt = track(a.file, a.tid), track(a.ref, a.tid_r)
     log(f"verify {desc(Ft)}  vs  REF {desc(Rt)}", LOG)
-    xf, xr = pcm([Ft, Rt], a.jobdir)
+    xf, xr = pcm([Ft, Rt], a.jobdir, (True, True))
     F, R = Sig(xf, Ft["origin"]), Ref(xr, Rt["origin"]); R.prep(a.win * 1.1)
-    # Search +-SEARCH s around 0 only: a whole-film search lands on repeats of the same music cue (one film: a window
+    # Search +-SEARCH s around 0 first: a whole-film search lands on repeats of the same music cue (one film: a window
     # matched 11.6 min away at corr 0.74 while its 4 s pieces matched at 0.00 ms, corr 0.99).
-    wins = scan(F, R, 1.0, np.arange(F.origin, F.origin + F.dur - a.win, a.step), a.win, a.thr, a.search)
+    times = np.arange(F.origin, F.origin + F.dur - a.win, a.step)
+    wins = scan(F, R, 1.0, times, a.win, a.thr, a.search)
+    enough = max(5, 0.25 * len(wins))
+    if sum(w["good"] for w in wins) < enough:
+        other = scan(F.flipped(), R, 1.0, times, a.win, a.thr, a.search)
+        if sum(w["good"] for w in other) >= enough:
+            log("INVERTED: the opposite polarity of the REF. Compared the other way round", LOG)
+            F, wins = F.flipped(), other
+    enough = sum(w["good"] for w in wins) >= enough
+    more = elsewhere(F, R, wins, a.win, a.thr)
+    cuts = [tuple(map(float, c.split(":"))) for c in a.cuts.split(",") if c]
+    begin = F.origin
+    for t, delta in [*cuts, (F.origin + F.dur, 0.0)]:                 # every piece, however short, at its ends and its middle
+        if cuts and t - begin >= a.win:
+            more += scan(F, R, 1.0, np.linspace(begin, t - a.win, 3), a.win, a.thr, a.search)
+        begin = t + max(delta, 0)
+    more += filter(None, (misplaced(F, R, t, delta, a.thr) for t, delta in cuts if abs(delta) > 2 * JUMP))
+    seen = {w["t"] for w in more}
+    wins = sorted([w for w in wins if w["t"] not in seen] + more, key=lambda w: w["t"])
     good = [w for w in wins if w["good"]]
     bad = [w for w in good if abs(w["off"]) * 1000 > a.tol]
     for w in wins:
         log(f"  {w['t'] / 60:7.2f} min  {ms(w['off'])}  corr {w['corr']:.2f}"
             + ("" if not w["good"] else ("  <-- OUT OF TOLERANCE" if w in bad else "  ok")), LOG)
     offs = np.array([w["off"] * 1000 for w in good]) if good else np.zeros(1)
-    ok = good and not bad and len(good) >= max(5, 0.25 * len(wins))
+    ok = enough and not bad
+    # The longest stretch with nothing to compare. Not an error (dialogue, silence, a dub that ends early), but nobody has checked it.
+    marks = [min(F.origin, R.origin), *(x for w in good for x in (w["t"], w["t"] + a.win)), R.origin + R.dur]
+    blind = max(zip(marks, marks[1:]), key=lambda p: p[1] - p[0])
+    blind = [round(x, 1) for x in blind] if blind[1] - blind[0] > max(5 * a.step, 0.25 * R.dur) else None
     log(f"{'OK' if ok else 'BAD'}: {len(good)}/{len(wins)} windows with corr >= {a.thr}, offset "
         f"{offs.min():+.2f} .. {offs.max():+.2f} ms (median {np.median(offs):+.2f} ms = "
         f"{np.median(offs) * Rt['rate'] / 1000:+.1f} samples at {Rt['rate']} Hz), tolerance {a.tol} ms"
-        + (f", {len(bad)} out of tolerance" if bad else ""), LOG)
-    json.dump(dict(file=Ft, ref=Rt, ok=bool(ok), windows=wins), open(os.path.join(a.jobdir, "audio_sync_verify.json"),
-              "w", encoding="utf-8"), indent=1)
+        + (f", {len(bad)} out of tolerance" if bad else "")
+        + (f" | nothing to compare from {blind[0] / 60:.1f} to {blind[1] / 60:.1f} min" if blind else ""), LOG)
+    json.dump(dict(file=Ft, ref=Rt, ok=bool(ok), windows=wins, blind=blind),
+              open(os.path.join(a.jobdir, "audio_sync_verify.json"), "w", encoding="utf-8"), indent=1)
     sys.exit(0 if ok else 1)
 
 
@@ -626,6 +740,7 @@ p.add_argument("--reencode", action="store_true")
 v = sub.add_parser("verify"); v.add_argument("file"); v.add_argument("tid", type=int); v.add_argument("ref")
 v.add_argument("tid_r", type=int); v.add_argument("jobdir"); v.add_argument("--step", type=float, default=60)
 v.add_argument("--tol", type=float, default=1.0); v.add_argument("--search", type=float, default=10.0)
+v.add_argument("--cuts", default="")
 for x in (m, v):
     x.add_argument("--win", type=float, default=20); x.add_argument("--thr", type=float, default=0.3)
 a = ap.parse_args()

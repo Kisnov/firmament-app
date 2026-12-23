@@ -26,10 +26,11 @@ vi = video_info(src)
 print(f"\n== Video: {vi['codec']} {vi['width']}x{vi['height']} {vi['pix_fmt']} {vi['fps']:.3f} fps, first decoded frame pts {vi['first_pts']:.3f} s")
 hdr = vi["color_transfer"] in ("smpte2084", "arib-std-b67")
 print(f"  color_transfer={vi['color_transfer']}  HDR={hdr}  (no tags on BD SDR is normal -> tag BT.709 when encoding)")
-if hdr:
+if hdr and dovi_profile(probe(src, "-select_streams", "v:0", "-show_streams")["streams"][0]) != 5:   # defects.py says it
     h = hdr_info(src)
     print(f"  HDR10: mastering {h['lum'][0]:g}/{h['lum'][1]:g} nits, MaxCLL/MaxFALL {h['maxcll']}/{h['maxfall']}, chroma {h['chroma_loc']}"
           f"{'  DOLBY VISION present (x265: RPU kept as profile 8.1; SVT-AV1: HDR10 only)' if h['dovi'] else ''}"
+          f"{'  HDR10+ present: it is dropped' if h['hdr10plus'] else ''}"
           " -> encode.py keeps HDR10 automatically")
     print("  NOTE: grain PSNR / darkness below are measured on PQ code values: not comparable with SDR sources")
 

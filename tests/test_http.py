@@ -20,7 +20,7 @@ def link(target, place):
         os.symlink(target, place)
 
 
-class HttpTests(unittest.TestCase):
+class Http(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("server.__main__.Handler.log_request"))
         self.root = self.enterContext(temporary())
@@ -53,9 +53,16 @@ class HttpTests(unittest.TestCase):
             self.response = response.headers
             return json.loads(data) if data and response.headers.get_content_type() == "application/json" else data
 
+
+class HttpTests(Http):
     def test_security(self):
         self.fetch("/", 403, {"Host": "localhost"})
         self.fetch("/", 403, duplicate=True)
+        self.fetch("/api/v1/snapshot", 403, {"Upgrade": "websocket"})
+        self.fetch("/api/v1/snapshot", 403, {"Origin": "http://evil.test"})
+        self.fetch("/api/v1/snapshot", 200, {"Origin": "http://" + self.host})
+        self.assertEqual(self.response["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors", self.response["Content-Security-Policy"])
         self.fetch("/api/v1/sources", 403, {"Sec-Fetch-Site": "cross-site"})
         self.fetch("/api/v1/sources", 200, {"Sec-Fetch-Site": "same-origin"})
         for key in ("X-Lab", "Origin", "Host"):
@@ -89,6 +96,15 @@ class HttpTests(unittest.TestCase):
                    b'{"requestId":"x","action":"analyze","options":{}}')
         self.launch.assert_not_called()
 
+    def test_free_space_is_not_news(self):
+        with patch("server.app.shutil.disk_usage", side_effect=[Mock(free=10**12 + n, total=10**13) for n in (0, 4096, 10**9)]):
+            tags = []
+            for _ in range(3):
+                self.app.until = 0
+                self.fetch("/api/v1/snapshot")
+                tags.append(self.response["ETag"])
+        self.assertEqual((tags[0] == tags[1], tags[1] == tags[2]), (True, False))
+
     def test_logs_etag_and_stale_decisions(self):
         log = self.job / "auto.log"
         write(log, b"x"*67000)
@@ -107,6 +123,30 @@ class HttpTests(unittest.TestCase):
         write(self.job / "job.json", dict(profile="film"))
         self.fetch(title+"/decisions", 409, self.headers, json.dumps(dict(rev=data["rev"])).encode())
         self.fetch("/api/v1/files/"+ident(log), 404)
+
+    def test_a_cut_encode_is_left_as_it_is(self):
+        log = self.job / "encode.log"
+        write(log, b"[10:00] Source x: 3 chunks x 100 frames\n[10:01] Chunk 2/3: frames 100-199\n")
+        os.utime(log, (10, 10))
+        cut = lambda: self.app.fresh()["titles"][0]["cut"]
+        ask = lambda body, status=200: self.fetch(f"/api/v1/titles/{ident(self.job)}/leave", status, self.headers, json.dumps(body).encode())
+        self.assertFalse(cut()["leave"])
+        ask({"leave": 1}, 422)
+        ask({"leave": True})
+        self.assertTrue(cut()["leave"])
+        os.utime(log, (20, 20))  # cut again: that is news
+        self.assertFalse(cut()["leave"])
+        ask({"leave": True})
+        ask({"leave": False})
+        self.assertFalse(cut()["leave"])
+        write(self.job / "encode_state.json", {})
+        ask({"leave": True}, 409)
+
+    def test_a_title_that_is_gone_is_not_half_way(self):
+        write(self.root / "state/history.json", {"0" * 24: dict(id="0" * 24, name="Fora", kind="film", cut=dict(chunk=2, chunks=6))})  # as it was kept before
+        self.app.saved = json.loads((self.root / "state/history.json").read_text("utf-8"))
+        gone = next(t for t in self.fetch("/api/v1/snapshot")["titles"] if t["gone"])
+        self.assertIsNone(gone["cut"])
 
     def test_queue_and_nas(self):
         def send(path, body, status=200):

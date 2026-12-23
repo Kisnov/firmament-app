@@ -1,7 +1,7 @@
 // A whole series: the form that makes its title, and how one set of decisions covers episodes that are not all alike.
 import { h, num, size, span, state, notice, words } from '../ui.js';
 import { get, post, run, id } from '../api.js';
-import { readable, renamed, fps } from './nou.js';
+import { readable, renamed, signed, tally, marked, fps } from './nou.js';
 
 const E = encodeURIComponent, S = /^S(\d+)E(\d+)$/, some = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 /** [S01E01, S01E02, S01E03, S01E05] as «E01 a E03 i E05». */
@@ -34,7 +34,7 @@ const bad = v => /[<>:"/\\|?*]/.test(v);
 
 const many = (n, one, more) => n === 1 ? one : more, short = ep => ep.replace(/^S\d+(?=E\d)/, '');
 /** What a group carries, in few words. */
-const holds = g => { const n = k => g.tracks.filter(t => t.type === k).length; return `${some(n('audio'), 'àudio', 'àudios')} i ${some(n('subtitles'), 'subtítol', 'subtítols')}`; };
+const holds = g => tally(g.tracks);
 /** Pointing at it here lights its turns in the sky. */
 const points = (app, eps) => ({ onpointerenter: () => app.point(eps), onpointerleave: () => app.point([]), onfocusin: () => app.point(eps), onfocusout: () => app.point([]) });
 /** The path its stars will take, for the sky: a turn per episode with its minutes, and which ones are not like the rest. */
@@ -45,8 +45,8 @@ export function turns(groups, sample) {
 
 /** The form for one season: its episodes, the one that is measured for all, and how the finished files are called. */
 function season(s, { show, coming, left, seasons, poll, typed, picked, app, source, sent, look }) {
-  const eps = s.episodes, n = eps.length, stems = eps.map(e => e.name.replace(/\.[^.]+$/, '')), main = s.groups[0], odd = new Set(s.groups.slice(1).flatMap(g => g.eps));
-  const twice = [...new Set(eps.map(e => e.ep).filter((e, i, a) => a.indexOf(e) !== i))], pairs = tails(stems).map(t => [t, typed.get(s.season + t) ?? renamed(t)]), uses = p => eps.filter((_, i) => stems[i].endsWith(p[0])), tail = [...pairs].sort((a, b) => uses(b).length - uses(a).length);
+  const eps = s.episodes, n = eps.length, stems = eps.map(e => e.name.replace(/\.[^.]+$/, '')), main = s.groups[0], odd = new Set(s.groups.slice(1).flatMap(g => g.eps)), coded = new Set(s.groups.flatMap(g => g.made?.eps ?? []));
+  const twice = [...new Set(eps.map(e => e.ep).filter((e, i, a) => a.indexOf(e) !== i))], pairs = tails(stems).map(t => [t, typed.get(s.season + t) ?? renamed(t, signed(app.snap))]), uses = p => eps.filter((_, i) => stems[i].endsWith(p[0])), tail = [...pairs].sort((a, b) => uses(b).length - uses(a).length);
   const stop = arriving(s, coming) ? 'Encara s’hi estan copiant episodis. Quan acabin d’arribar la podràs crear.'
     : s.unread.length ? `No es poden llegir ${ranges(s.unread)}. Potser són a mig copiar o estan malament.`
     : twice.length ? `Hi ha dos fitxers per a ${ranges(twice)}. Deixa’n només un a la carpeta.` : null;
@@ -75,7 +75,7 @@ function season(s, { show, coming, left, seasons, poll, typed, picked, app, sour
     } catch (x) { why.textContent = x.message; btn.disabled = false; }
   };
   const cells = places(eps), holes = cells.filter(c => c.gap).map(c => c.ep);
-  const tile = e => h('button' + (odd.has(e.ep) ? '.odd' : ''), { type: 'button', title: e.name, 'data-n': e.name, 'aria-label': `${label(e)}, ${size(e.size)}${odd.has(e.ep) ? ', pistes diferents' : ''}. Fes-lo de mostra`, onclick: () => { picked.set(s.season, e.name); choose(); check(); }, ...points(app, [e.ep]) }, label(e), h('small', size(e.size)));
+  const tile = e => h('button' + (odd.has(e.ep) ? '.odd' : '') + (coded.has(e.ep) && coded.size < n ? '.coded' : ''), { type: 'button', title: e.name, 'data-n': e.name, 'aria-label': `${label(e)}, ${size(e.size)}${odd.has(e.ep) ? ', pistes diferents' : ''}${coded.has(e.ep) ? ', porta la marca d’un encode' : ''}. Fes-lo de mostra`, onclick: () => { picked.set(s.season, e.name); choose(); check(); }, ...points(app, [e.ep]) }, label(e), h('small', size(e.size)));
   const grid = h('div.eps.pick', cells.map(e => e.gap ? h('span.gap', { title: `${e.ep}: no és a la carpeta` }, short(e.ep), h('small', 'falta')) : tile(e)));
   const line = (k, on, ...b) => h('li', on ? points(app, on) : {}, h('i.' + k, { 'aria-hidden': 'true' }), h('span', b));
   const choose = () => {
@@ -89,8 +89,8 @@ function season(s, { show, coming, left, seasons, poll, typed, picked, app, sour
   };
   choose(); check();
   return [stop ? h('p.note.warn', stop, ' ', h('button.quiet', { type: 'button', onclick: look }, 'Torna-ho a mirar')) : null, h('form', { onsubmit: submit },
-    h('p.lead', `${some(n, 'episodi', 'episodis')}, ${size(eps.reduce((a, e) => a + e.size, 0))}${main?.duration ? `, d’uns ${span(main.duration)}` : ''}.`,
-      main ? h('span.muted', ` ${main.width}×${main.height}, ${fps(main.fps)} fps${main.dovi ? ', Dolby Vision' : ''}${main.hdr ? ', HDR' : ''}. ${holds(main)}.`) : null),
+    h('p.lead', `${some(n, 'episodi', 'episodis')}, ${size(eps.reduce((a, e) => a + e.size, 0))}${main?.duration ? `, ${span(main.duration)}${n > 1 ? ' cada un' : ''}` : ''}.`,
+      main ? h('span.muted', ` ${main.width}×${main.height}, ${fps(main.fps)} fps${main.dovi ? ', Dolby Vision' : ''}${main.hdr ? ', HDR' : ''}. ${holds(main)}.`) : null), marked(...s.groups),
     grid, key,
       h('h2', 'Noms'), names, (edit.append(h('div.fields', h('label', h('span', 'Carpeta de feina, dins de ', h('code', 'jobs')), name), h('label', h('span', 'Carpeta dels fitxers finals, dins de ', h('code', 'sortida')), out),
         tail.map((p, i) => h('label', h('span', 'Final del nom, en comptes de ', h('code', p[0].trim()), tail.length > 1 ? ` (${uses(p).length > 6 ? `${num(uses(p).length)} episodis` : ranges(uses(p).map(e => e.ep))})` : ''), ends[i])))), edit),

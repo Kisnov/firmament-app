@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 
 from .base import Error
-from .sources import BIBLIO, FLAGS, MKVMERGE, _inspect
+from .sources import BIBLIO, FFPROBE, FLAGS, MKVMERGE, _inspect
 
 KIND = {"audio": "àudio", "subtitles": "subtítols", "video": "vídeo"}
 MARK = dict(default="pista per defecte", forced="forçats", hi="per a sords", commentary="comentaris", original="versió original")
@@ -13,7 +13,13 @@ SHORT, SAME = 2, 1  # seconds: audio shorter than the video, audio as long as it
 
 def tracks(path):
     try:
-        return _inspect(MKVMERGE, "-J", str(path))["tracks"]
+        found = _inspect(MKVMERGE, "-J", str(path))["tracks"]
+        if any(t["type"] in ("audio", "video") and "tag_duration" not in t["properties"] for t in found):  # some versions of mkvmerge keep it to themselves
+            tags = {s["index"]: s.get("tags", {}) for s in _inspect(FFPROBE, "-v", "error", "-show_streams", "-of", "json", str(path))["streams"]}
+            for t in found:
+                if length := tags.get(t["id"], {}).get("DURATION"):
+                    t["properties"].setdefault("tag_duration", length)
+        return found
     except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         raise Error(422, f"No s’han pogut llegir les pistes de {Path(path).name}.") from None
 
