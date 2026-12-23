@@ -37,6 +37,13 @@ A change between `server/` and `web/` updates [`docs/api.md`](../docs/api.md) in
 
 The tests run on Linux and Windows on every PR. CodeRabbit, Codex and Qodo review the PRs to `dev`; every comment gets a fix or an answer.
 
+## Publishing a version
+
+Only the maintainer does it, by hand: Actions, "Publish a version", on `dev`. It builds the file of each system, tries it from nothing and runs
+the tests with it; only then `main` moves to that commit and the release appears with the files and the titles of the PRs. With `trial` it
+builds and tries everything and publishes nothing. A Mac can take hours to be given: its file is added to the release afterwards, or with
+"Re-run failed jobs" if GitHub gave none.
+
 ## Licence
 
 By contributing you accept that your code is published under the [GPL-3.0](../LICENSE), like the rest of the project.
