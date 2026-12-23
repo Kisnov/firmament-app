@@ -1,0 +1,133 @@
+name: Publish a version
+# By hand only: no version goes out by itself. It builds and tries the one file of each system on the tip of dev, and only then moves main to that
+# commit, tags it vX.Y.Z and creates the release with the files and the PRs since the last one.
+# A Mac may take hours to be given: Windows and Linux do not wait for it, and its file is added when it is ready. If GitHub gives none,
+# "Re-run failed jobs" on the same run tries again and adds it to the same version.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "auto: minor if there is any feat since the last version, patch if not"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+      notes:
+        description: PUBLIC text at the top of the release
+        type: string
+        required: false
+      trial:
+        description: Only build and try the files, publish nothing
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      number: ${{ steps.v.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: v
+        env:
+          BUMP: ${{ inputs.bump }}
+          TRIAL: ${{ inputs.trial }}
+        run: |
+          if [ "$TRIAL" != true ] && [ "$GITHUB_REF" != refs/heads/dev ]; then
+            echo "::error::Versions come out of dev only."
+            exit 1
+          fi
+          git merge-base --is-ancestor origin/main HEAD || { echo "::error::main has commits that are not here."; exit 1; }
+          number="$(bash packaging/version.sh "$BUMP")"
+          echo "::notice::Version $number"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [windows-latest, ubuntu-latest]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      system: ${{ matrix.system }}
+
+  mac:
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      system: macos-latest
+
+  release:
+    needs: [version, build]
+    if: ${{ !inputs.trial }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # With credentials: this job moves main and pushes the tag. It runs nothing of the repo.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1  # zizmor: ignore[artipacked]
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: Firmament-*
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.number }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          # Again after a failure: what is already done stays as it is.
+          if gh release view "$TAG" > /dev/null 2>&1; then exit 0; fi
+          ls -l files/Firmament.exe files/Firmament.run
+          if ! git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            git tag "$TAG"
+            git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
+          fi
+          last="$(git tag --list 'v*' --merged HEAD --sort=-v:refname | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | grep -vx "$TAG" | head -1 || true)"
+          {
+            if [ -n "$NOTES" ]; then printf '%s\n\n' "$NOTES"; fi
+            echo '- **Windows:** `Firmament.exe`'
+            echo '- **Linux (x86-64):** `Firmament.run`'
+            echo '- **macOS (Apple silicon):** `Firmament.zip`. It takes longer to build: if it is not here yet, it comes later.'
+            echo
+            echo 'The files are not signed, so the system warns the first time. How to install them is in the README.'
+          } > notes.md
+          gh release create "$TAG" files/Firmament.exe files/Firmament.run --verify-tag --title "Firmament ${TAG#v}" \
+            --notes-file notes.md --generate-notes ${last:+--notes-start-tag "$last"}
+
+  mac-file:
+    needs: [version, mac, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: Firmament-macos-latest
+          path: files
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.version.outputs.number }}
+        run: gh release upload "$TAG" files/Firmament.zip --clobber

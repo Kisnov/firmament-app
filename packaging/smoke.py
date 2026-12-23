@@ -1,4 +1,4 @@
-"""Try the one file of Linux or macOS from nothing: first start, programs, and a whole small encode with the app closed in the middle.
+"""Try the one file of any system from nothing: first start, programs, and a whole small encode with the app closed in the middle.
 usage: python packaging/smoke.py FILE [FOLDER]      (FOLDER: where to do it; default: a new temporary one)"""
 import json
 import os
@@ -13,6 +13,7 @@ import urllib.request
 import uuid
 
 PORT = 8795
+NT = os.name == "nt"
 HOME = f"http://127.0.0.1:{PORT}"
 
 
@@ -28,7 +29,8 @@ def call(path, body=None):
 
 
 def start(file, log):
-    app = subprocess.Popen(["sh", file, "--port", str(PORT), "--no-browser"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    app = subprocess.Popen([*([] if NT else ["sh"]), file, "--port", str(PORT), "--no-browser"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                           start_new_session=True)
     for _ in range(120):
         try:
             urllib.request.urlopen(HOME, timeout=5).close()
@@ -38,9 +40,14 @@ def start(file, log):
     sys.exit("The app does not open.")
 
 
-def close(app, how=signal.SIGTERM):
-    os.killpg(app.pid, how)
-    app.wait()
+def close(app, cut=False):
+    if NT:  # only the app: killing the whole tree would take the encode too
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        f"Get-CimInstance Win32_Process -Filter \"ParentProcessId={app.pid} AND Name='python.exe'\" | % {{ Stop-Process -Id $_.ProcessId -Force }}"],
+                       check=True)
+    else:
+        os.killpg(app.pid, signal.SIGKILL if cut else signal.SIGTERM)
+    app.wait(60)
 
 
 def until(done, seconds):
@@ -66,7 +73,7 @@ def main(file, top):
             sys.exit(f"Missing: {lacks}. {setup['error']}")
         call("/setup", dict(folder=str(root)))
 
-        ffmpeg = subprocess.run([next((data / "app").glob("*/python/bin/python3")), "-B", "-c", "import common; print(common.FFMPEG)"],
+        ffmpeg = subprocess.run([next((data / "app").glob("*/python/python.exe" if NT else "*/python/bin/python3")), "-B", "-c", "import common; print(common.FFMPEG)"],
                                 cwd=next((data / "app").glob("*/app/tools")), capture_output=True, text=True, check=True).stdout.strip()
         print(ffmpeg)
         subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=704x400:r=24:d=420", "-f", "lavfi", "-i", "sine=d=420",
@@ -95,7 +102,7 @@ def main(file, top):
         call(title + "/approve", dict(crf=22, rankingHash=crops["rankingHash"]))
         run("encode")
         time.sleep(5)
-        close(app, signal.SIGKILL)  # the encode goes on alone
+        close(app, cut=True)  # the encode goes on alone
         app = start(file, log)
         if rest():
             sys.exit("The encode did not outlive the app.")
