@@ -135,6 +135,11 @@ def move_new(source, target):
         os.unlink(source)
 
 
+def fits(path, size):
+    """This trash has no limit, and never deletes by itself."""
+    return True
+
+
 def recycle(path):
     """To the trash of the desktop: nothing in this app deletes for good."""
     path = Path(path).resolve()

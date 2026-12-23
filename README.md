@@ -89,6 +89,8 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
   clue, not a proof, and it blocks nothing; no mark does not mean that it is a remux.
 - **What the source lacks.** The analysis reads the whole file and says at which moments its picture or its sound jump forward, and for how long:
   the VMAF cannot see it. No jump does not prove that it is whole. The decisions also say when HDR10+ will be lost, and which episodes have no chapters.
+- **See the source before the crop.** When the black bars are not the same all through a film, the decisions show six pictures of it with every
+  crop that was found drawn over them, what each one would cut or leave, one that holds them all, and none. You click one, or type your own.
 - **What a subtitle says.** Every subtitle track says how many lines it holds, and one of text shows some of them before you choose.
 - **Dolby Vision is tried first.** Before a 4K film with Dolby Vision is encoded, its metadata is read whole and put into a short clip. A
   source that cannot be used stops there, in minutes; a pass does not promise that the whole film will be right. Not yet for series.
@@ -109,8 +111,10 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
   says which ones, finds them in your other files or in the computer, and adds the ones you choose.
 - **People decide.** The CRF needs its crops looked at and approved; so does the finished encode. A new profile or crop
   sets the old measurements aside.
+- **Room on the disk.** When an encode is finished and its check is good, a button sends its intermediate pieces to the Recycle Bin: they are already
+  inside the final file. Never the source nor the final file, and nothing if it does not fit in the Bin. The space comes back when you empty it.
 - **Jobs outlive the app.** They run detached at Below Normal priority, and the app finds them again.
-- **Nothing is deleted.** The app never moves or renames anything in `sortida/`. In `entrada/` it only adds what it copies
+- **Nothing is deleted for good.** The app never moves or renames anything in `sortida/`. In `entrada/` it only adds what it copies
   from the NAS, and on the NAS it never deletes, moves or overwrites a file that is not its own.
 
 ## Layout

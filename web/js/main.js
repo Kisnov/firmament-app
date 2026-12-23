@@ -7,7 +7,7 @@ import { ara, link, pending } from './sheet/ara.js';
 import { inici, views } from './sheet/inici.js';
 import { ends } from './sheet/live.js';
 import { tell } from './avis.js';
-import { titol, worstOf, plate, isFinal, stageOf } from './sheet/titol.js';
+import { titol, worstOf, plate, gallery, isFinal, stageOf } from './sheet/titol.js';
 import { Crops } from './sheet/crops.js';
 import { Player } from './player.js';
 import { nou, decisions } from './sheet/nou.js';
@@ -68,7 +68,8 @@ function parent() {
   const r = route, name = titleOf(r.title)?.name ?? 'Títol';
   if (from && (r.page === 'crops' || r.page === 'mira')) return [from === '#/' ? 'Inici' : 'Cel', from];
   if (r.page === 'descripcio') return ['Torna al títol', link(r.title)];         // its name is under the heading
-  if (r.page === 'crops' || r.page === 'decisions') return [name, link(r.title)];
+  if (r.page === 'decisions') return ['Torna', link(r.title)];                   // here too, and there is less room
+  if (r.page === 'crops') return [name, link(r.title)];
   if (r.page === 'mira') return [r.ep ?? name, link(r.title, r.ep ?? undefined)];
   if (r.page === 'serie' || (r.page === 'nou' && r.source)) return ['Nou títol', '#/nou'];
   if (r.page === 'audio' && r.up) return ['Les pistes', r.up];                  // it measures for a tracks work
@@ -198,10 +199,17 @@ const charted = () => entries.some(e => e.titleId === route.title && !e.ghost);
 const press = () => { const can = charted(), on = chart && can; $('to-carta').setAttribute('aria-pressed', on); $('to-cel').setAttribute('aria-pressed', !on); $('to-carta').setAttribute('aria-disabled', !can); $('to-carta').title = can ? '' : 'Obre un títol mesurat per veure’n la carta'; };
 /** Choosing a CRF needs a big chart, and choosing tracks what each one weighs: a title without stars leaves the room for it. */
 function stage() {
-  const el = $('plate'), t = titleOf(route.title), body = route.page === 't' && !route.ep && innerWidth > 900 && detail && t ? plate({ title: t, detail, app, w: el.clientWidth || innerWidth * .6, h: innerHeight - 200 }) : route.page === 'decisions' && innerWidth > 1240 ? form?.at(-1)?.aside?.(innerWidth - Math.min(1040, innerWidth * .72) - 110) : null;
-  document.body.classList.toggle('plated', !!body); el.hidden = !body; if (body instanceof Node) { if (body.parentNode !== el) el.replaceChildren(body); return; } const act = document.activeElement?.closest?.('#plate .pt')?.getAttribute('aria-label'); el.replaceChildren(...(body ?? []).flat(9).filter(Boolean)); if (act) [...el.querySelectorAll('.pt')].find(n => n.getAttribute('aria-label') === act)?.focus();
+  let room; const el = $('plate'), t = titleOf(route.title), body = route.page === 't' && !route.ep && innerWidth > 900 && detail && t ? plate(room = { title: t, detail, app, w: el.clientWidth || innerWidth * .6, h: innerHeight - 200 }) ?? (dark() ? gallery({ ...room, h: innerHeight - 90 }) : null) : route.page === 'decisions' && innerWidth > 1240 ? form?.at(-1)?.aside?.(innerWidth - Math.min(1040, innerWidth * .72) - 110) : null;
+  document.body.classList.toggle('plated', !!body); el.hidden = !body; emptySky(!body); if (body instanceof Node) { if (body.parentNode !== el) el.replaceChildren(body); return; } const act = document.activeElement?.closest?.('#plate .pt')?.getAttribute('aria-label'); el.replaceChildren(...(body ?? []).flat(9).filter(Boolean)); if (act) [...el.querySelectorAll('.pt')].find(n => n.getAttribute('aria-label') === act)?.focus();
 }
 
+/** Nothing to draw of the open title: no stars, and no bitrate of its source. Not said before the list of what is measured has come. */
+const dark = () => { const its = sky && skyTag ? [...sky.items.values()].filter(i => i.titleId === route.title) : []; return its.length > 0 && its.every(i => i.ghost && !i.flow && !i.turns); };
+/** Then the page takes the room of the sky, unless something else is there. */
+function emptySky(free) {
+  const on = free && !!detail && ['t', 'decisions'].includes(route.page) && dark(), was = document.body.classList.contains('bare');
+  if (on !== was) { document.body.classList.toggle('bare', on); inset(); }
+}
 /** Running encodes join the sky as galaxies that grow. */
 let measured = [];
 function growing() {
@@ -220,7 +228,7 @@ function place(ms) {
   if (ids(next) !== ids(entries)) { entries = next; sky.setEntries(next); aim(ms); }
   const path = app.path && sky.items.get(`ghost:${season.key}`); if (path) { path.turns = season.turns; path.lit = []; sky.touch(); }
   const bare = route.title && sky.items.get(`ghost:${route.title}`), src = detail?.scenes; if (bare?.fps) { bare.flow = src?.kbps?.length && src.picks ? src : null; sky.touch(); }
-  for (const e of live) sky.setLive(e.id, Math.max(1, e.done)); marks.line = new Map(snap.titles.map(t => [t.id, turnOf(snap, t)]).filter(x => x[1])); marks.facts = new Map(snap.titles.map(t => { const its = measured.filter(e => e.titleId === t.id), vm = t.vmaf?.hmean ?? (its.length ? its.reduce((a, e) => a + e.hmean, 0) / its.length : null); return [t.id, vm == null ? '' : `${t.kind === 'series' ? `${num(its.length)} ${its.length === 1 ? 'episodi' : 'episodis'}` : its[0]?.fps ? span(its[0].frames / its[0].fps) : ''}, VMAF ${num(vm, 1)}`.replace(/^, /, '')]; })); marks.sync(); notes(); legend();
+  for (const e of live) sky.setLive(e.id, Math.max(1, e.done)); marks.line = new Map(snap.titles.map(t => [t.id, turnOf(snap, t)]).filter(x => x[1])); marks.facts = new Map(snap.titles.map(t => { const its = measured.filter(e => e.titleId === t.id), vm = t.vmaf?.hmean ?? (its.length ? its.reduce((a, e) => a + e.hmean, 0) / its.length : null); return [t.id, vm == null ? '' : `${t.kind === 'series' ? `${num(its.length)} ${its.length === 1 ? 'episodi' : 'episodis'}` : its[0]?.fps ? span(its[0].frames / its[0].fps) : ''}, VMAF ${num(vm, 1)}`.replace(/^, /, '')]; })); marks.sync(); notes(); legend(); emptySky(!document.body.classList.contains('plated'));
 }
 
 /** Three notes on the sky of all titles: what a turn is, where something hangs, and the weakest scene, with the way to see it. */

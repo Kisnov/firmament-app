@@ -11,6 +11,7 @@ import { retoc } from './retoc.js';
 import { talla } from './talla.js';
 import { cutNote, ready, resume as goOn } from './tallat.js';
 import { descBlock } from './descripcio.js';
+import { neteja } from './neteja.js';
 
 const SERIES = [['source', 'Fonts'], ['decisions', 'Decisions'], ['calibrate', 'Calibratge'], ['crf', 'Tria del CRF'], ['encode', 'Encode dels episodis']];
 const STEPS = [['source', 'Font'], ['decisions', 'Decisions'], ['calibrate', 'Calibratge'], ['crf', 'Tria del CRF'], ['encode', 'Encode'], ['verify', 'Verificació'], ['crops', 'Crops finals'], ['done', 'Veredicte']];
@@ -81,6 +82,7 @@ export function titol(ctx) {
     ep || act ? null : descBlock(t, d),
     cuttable(ctx, act) ? h('section', h('h2', 'Muntatge'), h('p.muted', 'Treu un tros del vídeo, o queda’t només amb una part.'), h('div.actions', h('button.btn', { 'data-k': 'talla', onclick: () => talla(ctx) }, 'Talla'))) : null,
     d ? extras(ctx) : t.gone ? null : h('p.muted', { style: { 'margin-top': '24px' } }, 'Llegint la carpeta.'),
+    act ? null : neteja(t, d, app),
     film && !t.gone && late ? h('details.done-steps', { 'data-k': 'steps' }, h('summary', t.step === 'done' ? 'Tots els passos, fets' : `Passos: ${STEPS.findIndex(x => x[0] === t.step)} de ${STEPS.length} fets`), steps(ctx, true)) : null,
   ];
 }
@@ -204,6 +206,16 @@ export function plate({ title: t, detail: d, app, w, h: high }) {
   if (t.step !== 'crf' || t.gone) return null; const cal = own(d), all = cal && points(cal), use = all?.filter(p => p.set === t.profile); if (!use?.length) return null;
   const { sel } = choice(t, d, use), sc = cal.scenes?.kbps ? cal.scenes : null, W = Math.round(w), pick = q => { if (use.includes(q)) { picked.set(t.id, q.crf); app.render(); } };
   return [h('h2', 'Qualitat segons la mida'), h('p.muted.small', measuredOn(t, cal)), calibration(all, { chosen: sel, whole: p => weight(d, p)?.all, onpick: pick, target: t.target ?? 95, W, H: Math.round(Math.max(260, high - (sc ? 218 : 28))) }), sc ? scenes(sc, W) : null];
+}
+/** A finished film that is judged by its comparisons and not by its stars: they take the room of the sky, as many as fit, the most different first. */
+let hung = null;
+export function gallery({ title: t, detail: d, w, h: high }) {
+  const set = t.kind === 'film' && !t.gone ? d.crops.findIndex(c => c.items.length && isFinal(c)) : -1; if (set < 0) return null;
+  const all = d.crops[set].items.map((x, n) => [x, n]).sort(([a], [b]) => b.m - a.m), cols = Math.max(2, Math.round(w / 230)), rows = Math.max(1, Math.floor((high - 70) / (w / cols * .5625 + 34))), some = all.slice(0, cols * rows), key = [t.id, set, cols, ...some.map(([x]) => x.url)].join('|'), when = x => x.minute == null ? null : `minut ${num(Math.floor(x.minute))}`;
+  if (hung?.key === key) return hung;                                              // the same one: a new one at every reading would lose the focus
+  return hung = Object.assign(h('div.hung', h('h2', 'Les comparacions'), h('p.muted.small', `${some.length < all.length ? `Les ${num(some.length)} que més difereixen, de ${num(all.length)}` : 'De més a menys diferència'}. El percentatge és la diferència mitjana amb la font. Clica’n una per veure-la gran.`),
+    h('div.gallery', { style: { 'grid-template-columns': `repeat(${cols}, 1fr)` } }, some.map(([x, n]) => h('a', { href: `#/crops/${E(t.id)}/${set}/${n}`, 'aria-label': ['Crop ' + (n + 1), when(x), `diferència ${pct(x.m / 1023, 2)}`].filter(Boolean).join(', ') },
+      h('span.pic', { style: { 'background-image': `url("${x.url}")` } }), h('span.small.muted', h('span', when(x)?.replace('m', 'M')), h('span', pct(x.m / 1023, 2))))))), { key });
 }
 function crf(ctx) {
   const { title: t, detail: d, app } = ctx, cal = own(d), target = t.target ?? 95;

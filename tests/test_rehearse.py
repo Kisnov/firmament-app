@@ -20,7 +20,7 @@ class Tools:
     hdr_info = staticmethod(lambda path: dict(dovi="sdr" not in path))
 
     def video_info(self, path):
-        return dict(first_pts=self.lead / 24, width=3840, fps_str="24/1")
+        return dict(first_pts=self.lead / 24, width=3840, height=2160, fps_str="24/1")
 
     def probe(self, path, *args):
         return dict(packets=[dict(pts_time=str(n / 24)) for n in range(40)])
@@ -91,6 +91,12 @@ class RehearseTests(unittest.TestCase):
         self.assertEqual(rehearse.main(self.job, tools), 0)
         self.assertTrue(tools.crops[0])
         self.assertEqual(len(list(self.job.glob("dv_rpu.abans_*.bin"))), 1)  # set aside, not deleted
+
+    def test_the_whole_picture_as_crop_cuts_nothing(self):
+        self.settings(crop="3840:2160:0:0")
+        tools = Tools()
+        self.assertEqual(rehearse.main(self.job, tools), 0)
+        self.assertFalse(tools.crops[0])
 
     def test_what_would_fail_hours_later(self):
         for tools in (Tools(rpus=900), Tools(rpus=1020), Tools(back=47)):

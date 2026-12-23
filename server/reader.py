@@ -33,7 +33,7 @@ def explain(text):
     if text.startswith("interlaced source"):
         return "La font és entrellaçada i aquest flux no desentrellaça."
     if text.startswith("crop not consistent"):
-        return "El retall no és igual a tota la pel·lícula: escriu-lo a les decisions."
+        return "El retall no és igual a tota la pel·lícula: tria’l a les decisions."
     if text.startswith("no CRF"):
         return "Cap CRF de 18 o més arriba a l’objectiu. Mira els crops i decideix."
     return f"Ha fallat el flux automàtic: «{text}»"

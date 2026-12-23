@@ -124,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
             from .app import revision
             etag = '"' + revision({k: v // 10**8 if k == "free" else v for k, v in {**data, **data["disk"]}.items() if k not in ("now", "disk")}) + '"'
         self.send(data, mime=("image/jpeg" if data[:2] == b"\xff\xd8" else "image/png") if isinstance(data, bytes) else None, etag=etag,
-                  immutable=route[4:5] == ["poster"] and "v" in parse_qs(url.query))
+                  immutable=route[4:5] in (["poster"], ["look"]) and "v" in parse_qs(url.query))
 
     def do_GET(self):
         try:
