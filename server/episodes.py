@@ -12,12 +12,12 @@ def compared(episode):
             and any((ranking.parent / name).is_file() for name in re.findall(r"(?m)^\s*[\d.]+\s+\S+\s+(\S+\.png)\s*$", ranking.read_text(encoding="utf-8-sig", errors="replace"))))
 
 
-def main(job):
-    todo = [d for d in sorted((job / "episodes").iterdir()) if (d / "encode_state.json").is_file() and not compared(d)]
+def main(job, **options):
+    todo = [d for d in sorted((job / "episodes").glob("*")) if (d / "encode_state.json").is_file() and not compared(d)]
     failed = 0
     for i, episode in enumerate(todo, 1):
-        print(f"{i}/{len(todo)} {episode.name}", flush=True)
-        failed += bool(subprocess.call([sys.executable, "-B", "-u", "crops.py", str(episode)]))
+        print(f"Crops {i}/{len(todo)} {episode.name}", flush=True)
+        failed += bool(subprocess.call([sys.executable, "-B", "-u", "crops.py", str(episode)], **options))
     return failed
 
 

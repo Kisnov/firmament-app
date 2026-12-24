@@ -3,7 +3,7 @@ import { halted } from '../avis.js';
 import { h, num, pct, span, ask, notice } from '../ui.js';
 import { post, id } from '../api.js';
 
-const TOOL = { encode: 'Encode', verify: 'Verificació', calibrate: 'Calibratge', crops: 'Crops', analyze: 'Anàlisi', survey: 'Anàlisi', series: 'Sèrie', auto: 'Flux automàtic', FLAC: 'Àudio a FLAC', audio_flac: 'Àudio a FLAC', chain: 'Encode i verificació', rehearse: 'Assaig de Dolby Vision', episodes: 'Crops dels episodis', audio: 'Àudio', tracks: 'Pistes', patch: 'Retoc', trim: 'Tall', moments: 'Crops' };
+const TOOL = { encode: 'Encode', verify: 'Verificació', calibrate: 'Calibratge', crops: 'Crops', analyze: 'Anàlisi', survey: 'Anàlisi', elsewhere: 'Comparació dels àudios', series: 'Sèrie', auto: 'Flux automàtic', FLAC: 'Àudio a FLAC', audio_flac: 'Àudio a FLAC', chain: 'Encode i verificació', rehearse: 'Assaig de Dolby Vision', episodes: 'Crops dels episodis', audio: 'Àudio', tracks: 'Pistes', patch: 'Retoc', trim: 'Tall', moments: 'Crops' };
 /** fps heard since the page opened, per run: enough to see a slowdown. */
 const heard = new Map();
 function pulse(a) {
@@ -22,14 +22,15 @@ const beat = () => ({ 'animation-delay': `-${Math.round(performance.now() % 3600
 export function live(a, title, now) {
   const stage = a.stage === 'auto' ? 'Preparant' : toolName(a.stage ?? a.tool), chunks = a.chunks || 0;
   const big = a.waiting ? 'Esperant' : a.joining ? 'Unint' : a.pct != null ? pct(a.pct) : a.stage === 'rehearse' ? 'En marxa' : stage;
-  const trial = a.stage === 'rehearse', second = trial && /trying/.test(a.lastLine);
+  const trial = a.stage === 'rehearse', after = a.stage === 'crops' && a.expected, second = trial && /trying/.test(a.lastLine);
   const line = a.waiting ? `${num(a.done)} de ${num(a.expected)} fets. Esperant més fonts; torna a mirar cada 5 min.`
     : a.joining ? 'S’ajunten els chunks i es munta el fitxer final.'
     : a.stage === 'rehearse' ? `${second ? 'Prova les metadades en un tros curt del començament' : 'Llegeix les metadades de tota la font'}. ${a.pct == null ? `Hi treballa des de fa ${span(Math.max(0, now - a.since))}. ` : ''}Si falla, l’encode no comença.`
-    : chunks ? a.total && a.pct != null ? `Frame ${num(Math.round(a.pct * a.total))} de ${num(a.total)}, chunk\u00a0${a.chunk}\u00a0de\u00a0${chunks}` : `Chunk ${a.chunk} de ${chunks}` : a.tool === 'series' && !a.ep ? 'Comprovant que els fitxers siguin sencers. Triga mig minut.' : said(a.lastLine) ?? (a.lastLine ? 'En marxa. El detall és als registres del títol.' : 'En marxa. Encara no ha escrit res.');
+    : after ? `Compara amb la font ${a.expected === 1 ? 'l’episodi acabat' : `els episodis acabats: ${num(a.done + 1)} de ${num(a.expected)}`}.`
+    : chunks ? a.total && a.pct != null ? `Frame ${num(Math.round(a.pct * a.total))} de ${num(a.total)}, chunk\u00a0${a.chunk}\u00a0de\u00a0${chunks}` : `Chunk ${a.chunk} de ${chunks}` : a.stage === 'elsewhere' ? 'Busca si alguna pista sona a una altra escena. Només llegeix la font.' : a.stage === 'FLAC' ? 'Es comprova que quedi exactament igual que l’original. Són uns minuts.' : a.tool === 'series' && !a.ep ? 'Comprovant que els fitxers siguin sencers. Triga mig minut.' : said(a.lastLine) ?? (a.lastLine ? 'En marxa. El detall és als registres del títol.' : 'En marxa. Encara no ha escrit res.');
   const act = (fn, done) => async () => { try { await fn(); notice(done); } catch (e) { notice(e.message); } };
   const stopNow = async () => {
-    if (await ask('Atura ara?', chunks ? 'Es perdrà el chunk en curs. Els acabats es conserven i podràs reprendre des d’allà.' : 'La feina en curs s’haurà de tornar a començar.', 'Atura ara', true))
+    if (await ask('Atura ara?', chunks ? 'Es perdrà el chunk en curs. Els acabats es conserven i podràs reprendre des d’allà.' : after ? 'Els crops ja fets es conserven. Els que faltin es poden fer després, des de la sèrie.' : 'La feina en curs s’haurà de tornar a començar.', 'Atura ara', true))
       act(async () => { halted.add(a.runId); try { await post(`/runs/${id(a.runId)}/stop`); } catch (e) { halted.delete(a.runId); throw e; } }, 'Aturat.')();
   };
   const fill = i => i + 1 < a.chunk || a.joining ? 100 : i + 1 === a.chunk ? Math.min(100, Math.max(0, (a.pct * chunks - i) * 100)) : 0;
@@ -41,11 +42,11 @@ export function live(a, title, now) {
       Array.from({ length: chunks }, (_, i) => h('i', h('b', { style: { width: fill(i) + '%' } })))) : null,
     trial ? h('div.track', { 'aria-hidden': 'true' }, h('i', h('b' + (a.pct == null ? '.busy' : ''), { style: a.pct == null ? beat() : { width: a.pct * 100 + '%' } }))) : null,
     h('p.muted', [a.ep ? `${a.ep}, ${stage.toLowerCase()}. ` : big === stage || trial ? '' : stage + '. ', line].join('')),
-    a.expected ? h('p.muted', `Episodi ${num(Math.min(a.done + 1, a.expected))} de ${num(a.expected)}. ${a.etaAll != null ? `Tota la sèrie: ${span(a.etaAll)}.` : 'Temps total: encara sense dades.'}`) : null,
+    a.expected && !after ? h('p.muted', `Episodi ${num(Math.min(a.done + 1, a.expected))} de ${num(a.expected)}. ${a.etaAll != null ? `Tota la sèrie: ${span(a.etaAll)}.` : 'Temps total: encara sense dades.'}`) : null,
     a.stale && a.lastNews ? h('p.note.warn', `Sense notícies des de fa ${span(now - a.lastNews)}. ${a.stage === 'encode' ? 'Pot estar unint chunks o haver-se aturat' : 'Pot haver-se aturat'}.`) : null,
     title?.stopPending ? h('p.note', `S’aturarà en acabar ${a.ep ?? 'l’episodi'}.`) : null,
     h('div.actions',
-      a.expected && !title?.stopPending ? h('button.btn', { onclick: act(() => post(`/titles/${id(a.titleId)}/stop-after-episode`), 'S’aturarà en acabar l’episodi.') }, 'Atura en acabar l’episodi') : null,
+      a.expected && !after && !title?.stopPending ? h('button.btn', { onclick: act(() => post(`/titles/${id(a.titleId)}/stop-after-episode`), 'S’aturarà en acabar l’episodi.') }, 'Atura en acabar l’episodi') : null,
       a.runId && !a.external ? h('button.btn', { onclick: stopNow }, trial ? 'Atura l’assaig' : a.stage === 'encode' ? 'Atura l’encode' : 'Atura ara') : null,
       a.external ? h('p.muted.small.outside', 'Engegat des de fora: atura’l a la seva finestra.') : null));
 }

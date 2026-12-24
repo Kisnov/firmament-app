@@ -7,7 +7,8 @@ import { ara, link, pending } from './sheet/ara.js';
 import { inici, views } from './sheet/inici.js';
 import { ends } from './sheet/live.js';
 import { tell } from './avis.js';
-import { titol, worstOf, plate, gallery, isFinal, stageOf } from './sheet/titol.js';
+import { titol, worstOf, plate, gallery, stageOf } from './sheet/titol.js';
+import { isFinal, unseen } from './sheet/mirar.js';
 import { Crops } from './sheet/crops.js';
 import { Player } from './player.js';
 import { nou, decisions } from './sheet/nou.js';
@@ -150,7 +151,7 @@ function meaning(t, set) {
   const past = { note: 'Són d’un encode que ja no hi és.' }, said = no => ({ note: 'Ja els vas donar per bons.', no }), lost = (body, next) => async () => { try { await post(`/titles/${id(t.id)}/approve`, { rankingHash: set.rankingHash, reject: true, ...body }); await app.refresh(); notice(next); up(); } catch (x) { notice(x.message, 12000); } };
   if (t.gone) return past; if (set.ranking === 'crops_moments') return { note: 'Són els moments que has demanat. El veredicte es dona als crops finals.' };
   if (ep) return !e ? null : e.cropsSeen ? said(lost({ ep }, `Apuntat: hi has vist pèrdua a ${ep}. El veredicte passa a «No publicar». Si canvies d’idea, torna als crops i digues-ho.`)) : { lost: set.bad, label: `No hi veig pèrdua a ${ep.replace(/^S\d+/, '')}`, no: lost({ ep }, `Apuntat: hi has vist pèrdua a ${ep}. El veredicte passa a «No publicar». Si canvies d’idea, torna als crops i digues-ho.`),
-    yes: () => send({ ep }, `${ep}, crops mirats.`, () => { const i = detail.crops.findIndex(x => { const k = /episodes\/([^/]+)/.exec(x.dir)?.[1], y = k && titleOf(t.id).episodes?.find(z => z.ep === k); return y && y.cropsDone && !y.cropsSeen && !/samples/.test(x.ranking); }); return i >= 0 ? `#/crops/${E(t.id)}/${i}/0` : link(t.id); }) };
+    yes: () => send({ ep }, `${ep}, crops mirats.`, () => { const next = unseen(titleOf(t.id), detail)[0]; return next ? `#/crops/${E(t.id)}/${next.i}/0` : link(t.id); }) };
   if (crf) return t.crf === +crf && t.cropsSeen || !(t.step === 'crf' || (t.kind === 'series' && t.crf === +crf)) || set.dir !== 'crops' ? null : { lost: set.bad, label: `No hi veig pèrdua: aprova el CRF ${c}`, no: lost({ crf: +crf }, `Apuntat: amb CRF ${c} hi ha pèrdua. Ara es proposa el següent més baix.`), yes: () => send({ crf: +crf }, `CRF ${c} aprovat.`) };
   if (t.cropsSeen && t.crf != null && t.kind === 'film') return said(lost({ crf: t.crf }, 'Apuntat: hi has vist pèrdua. El veredicte passa a «No publicar». Si canvies d’idea, torna als crops i digues-ho.'));
   return t.crf == null || t.kind !== 'film' ? null : { lost: set.bad, label: 'No hi veig pèrdua', no: lost({ crf: t.crf }, 'Apuntat: hi has vist pèrdua. El veredicte passa a «No publicar». Si canvies d’idea, torna als crops i digues-ho.'), yes: () => send({ crf: t.crf }, 'Crops revisats.') };
@@ -199,7 +200,7 @@ const charted = () => entries.some(e => e.titleId === route.title && !e.ghost);
 const press = () => { const can = charted(), on = chart && can; $('to-carta').setAttribute('aria-pressed', on); $('to-cel').setAttribute('aria-pressed', !on); $('to-carta').setAttribute('aria-disabled', !can); $('to-carta').title = can ? '' : 'Obre un títol mesurat per veure’n la carta'; };
 /** Choosing a CRF needs a big chart, and choosing tracks what each one weighs: a title without stars leaves the room for it. */
 function stage() {
-  let room; const el = $('plate'), t = titleOf(route.title), body = route.page === 't' && !route.ep && innerWidth > 900 && detail && t ? plate(room = { title: t, detail, app, w: el.clientWidth || innerWidth * .6, h: innerHeight - 200 }) ?? (dark() ? gallery({ ...room, h: innerHeight - 90 }) : null) : route.page === 'decisions' && innerWidth > 1240 ? form?.at(-1)?.aside?.(innerWidth - Math.min(1040, innerWidth * .72) - 110) : null;
+  let room; const el = $('plate'), t = titleOf(route.title), body = route.page === 't' && !route.ep && innerWidth > 900 && detail && t ? plate(room = { title: t, detail, app, w: el.clientWidth || innerWidth * .6, h: innerHeight - 200 }) ?? (dark() ? gallery({ ...room, h: innerHeight - 90 }) : null) : route.page === 'decisions' && innerWidth > 1240 ? form?.at(-1)?.aside?.(Math.min(300, innerWidth - Math.min(1040, innerWidth * .72) - 110)) : null;
   document.body.classList.toggle('plated', !!body); el.hidden = !body; emptySky(!body); if (body instanceof Node) { if (body.parentNode !== el) el.replaceChildren(body); return; } const act = document.activeElement?.closest?.('#plate .pt')?.getAttribute('aria-label'); el.replaceChildren(...(body ?? []).flat(9).filter(Boolean)); if (act) [...el.querySelectorAll('.pt')].find(n => n.getAttribute('aria-label') === act)?.focus();
 }
 

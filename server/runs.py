@@ -12,12 +12,13 @@ import uuid
 
 from tools import programs
 
-from . import scenes, serie
+from . import elsewhere, scenes, serie, sound
 from .base import Busy, Error, digest, hdr4k, read, require, restore, safe, toolbox, write
 from .system import in_job, launch, lock, process, unlock
 from .sources import probe, uhd_hdr, validate_mux
 
 WORKSHOPS = dict(audio="audio_sync", tracks="tracks")  # those with a worker of their own, and the folder where it says how it goes
+OURS = dict(series="season", auto="lossless", **{name: name for name in ("chain", "elsewhere", "episodes", "moments", "patch", "survey", "trim")})  # tools whose script is here, not in the toolbox
 FIXED = 3  # samples of calibrate.py when it does not choose them itself (no scenes.json)
 
 
@@ -53,6 +54,7 @@ def check_settings(cfg, job=None):
     require(not cfg.get("crop") or re.fullmatch(r"\d+:\d+:\d+:\d+", str(cfg["crop"])))
     require(not cfg.get("extra_vf") and not cfg.get("x265_params") and not cfg.get("svtav1_params"),
             "Revisa els paràmetres personalitzats a mà.")
+    require(all(type(i) is int and i >= 0 for i in cfg.get("flac_tids") or []))
     validate_mux(cfg, job)
 
 
@@ -178,11 +180,11 @@ class Runs:
             if job.is_dir():
                 yield job, self.records(safe(jobs, job))
 
-    def busy(self, only=None):
-        """One heavy run at a time; a decision only has to wait for its own title."""
+    def busy(self, only=None, beside=()):
+        """One heavy run at a time; a decision only has to wait for its own title, and not for the tools in `beside`."""
         from .reader import external
         for job, records in self.history():
-            if (only is None or job == only) and (any(r["running"] or r["unknown"] for r in records)
+            if (only is None or job == only) and (any((r["running"] or r["unknown"]) and r.get("tool") not in beside for r in records)
                     or series_locked(job) or external(job)):
                 raise Busy(f"Hi ha feina en curs a {job.name}.")
 
@@ -280,8 +282,8 @@ class Runs:
         raise Error(409, "Els crops han canviat des que els vas obrir. Torna’ls a mirar.")
 
     def command(self, job, action, options):
-        require(isinstance(options, dict) and action in ("analyze", "calibrate", "crops", "verify", "encode", "series", "patch", "trim"))
-        keys = {"calibrate": {"crfs"}, "crops": {"crf", "ep", "missing", "frames"}}
+        require(isinstance(options, dict) and action in ("analyze", "elsewhere", "calibrate", "crops", "verify", "encode", "series", "patch", "trim"))
+        keys = {"elsewhere": {"ref", "tids"}, "calibrate": {"crfs"}, "crops": {"crf", "ep", "missing", "frames"}}
         require(options.keys() <= keys.get(action, set()))
         check_tree(job)
         path, data, cfg = config(job)
@@ -291,6 +293,8 @@ class Runs:
                 "Aquest títol surt d’un altre encode: això no s’hi pot fer.", 409)
         if action == made:
             return scenes.command(self.root, job, cfg, made)
+        if action == "elsewhere":
+            return action, sound.command(self.root, job, options)
         if "missing" in options:
             require(path.name == "series.json" and options == {"missing": True})
             return "episodes", [jd]
@@ -378,6 +382,13 @@ class Runs:
                         path = safe(folder, folder / "lab_runs" / (run_id + ".json"))
                         with self.marks:
                             write(path, dict(read(path), stopped=True))
+                        if r["tool"] == "elsewhere":
+                            for _ in range(20):  # its programs may still be closing their files; what stays goes at the next run
+                                try:
+                                    elsewhere.clear(folder)
+                                    break
+                                except OSError:
+                                    time.sleep(.1)
                         return {"runId": run_id, "tool": r["tool"]}
                     if action == "runs" and r.get("requestId") and r["requestId"] == body.get("requestId"):
                         require(folder == job and (r["tool"] if r["tool"] in WORKSHOPS else None) == workshop and r["request"] == body,
@@ -387,7 +398,7 @@ class Runs:
             request = body.get("requestId")
             require(isinstance(request, str) and 0 < len(request) <= 128
                     and (workshop or body.keys() <= {"requestId", "action", "options"}))
-            light = workshop == "tracks" or workshop == "audio" and body.get("action") == "measure" or not workshop and body.get("action") in ("analyze", "crops") and "missing" not in (body.get("options") or {})
+            light = workshop == "tracks" or workshop == "audio" and body.get("action") == "measure" or not workshop and body.get("action") in ("analyze", "elsewhere", "crops") and "missing" not in (body.get("options") or {})
             self.busy(job if light else None)  # a minute's work can go beside another title's encode
             rid = uuid.uuid4().hex
             if workshop:
@@ -398,7 +409,7 @@ class Runs:
             else:
                 tool, args = self.plan(job, body.get("action"), body.get("options", {}))
                 tools = toolbox(self.root)
-                script = Path(__file__).with_name(tool + ".py") if tool in ("chain", "episodes", "moments", "patch", "survey", "trim") else safe(tools, tools / (tool + ".py"))
+                script = Path(__file__).with_name(OURS[tool] + ".py") if tool in OURS else safe(tools, tools / (tool + ".py"))
                 program = [str(script)]
             folder = safe(job, job / "lab_runs")
             path = folder / (rid + ".json")

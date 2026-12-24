@@ -3,9 +3,16 @@ from pathlib import Path
 import subprocess
 import sys
 
+if __package__:
+    from . import lossless
+else:
+    import lossless
+
 
 def main(job):
     """Dolby Vision is rehearsed first, unless the film is encoded already."""
+    if code := lossless.convert(job):
+        return code
     for tool in ("rehearse", "encode", "verify", "crops"):
         if tool in ("rehearse", "encode") and (job / "encode_state.json").exists():
             import json

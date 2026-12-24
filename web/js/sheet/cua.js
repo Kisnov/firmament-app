@@ -8,7 +8,7 @@ const E = encodeURIComponent, link = t => '#/t/' + E(t), crfText = c => String(c
 const LINE = { calibrate: 'Posa el calibratge a la cua', encode: 'Posa l’encode a la cua', verify: 'Posa la verificació a la cua', series: 'Posa la sèrie a la cua', crops: 'Posa els crops a la cua', patch: 'Posa el retoc a la cua', trim: 'Posa el tall a la cua' };
 /** What came from the NAS, named as a person would: a file loses its technical tags, a folder is what it is. */
 const called = n => /\.mkv$/i.test(n) ? readable(n).title : n;
-const light = (action, options) => action === 'analyze' || (action === 'crops' && !options?.missing);
+const light = (action, options) => action === 'analyze' || action === 'elsewhere' || (action === 'crops' && !options?.missing);
 const waiting = s => s.queue.items.filter(i => i.state === 'waiting');
 /** Is there a line to stand in? Something runs, or others came first. */
 export const line = s => s.active.length > 0 || (!s.queue.paused && waiting(s).length > 0);

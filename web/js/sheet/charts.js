@@ -61,14 +61,14 @@ export function calibration(pts, { chosen, onpick, target = 95, whole = () => nu
     sets.length > 1 ? h('p.key', sets.map((s, i) => h('span', h('i', { style: { background: COL[i % 4] } }), s))) : null);
 }
 
-/** What each track of the source weighs, in dots that are all worth the same. `tracks`: {name, bytes, off, video}. */
+/** What each track of the source weighs, in dots that are all worth the same. `tracks`: {name, bytes, off, video, flac}. */
 export function dots(tracks, W) {
   const all = tracks.reduce((a, t) => a + t.bytes, 0), unit = [1e6, 2e6, 5e6, 1e7, 2e7, 5e7, 1e8, 2e8, 5e8, 1e9, 2e9, 5e9].find(u => all / u < 700) ?? 1e10, G = 9, cols = Math.max(10, Math.floor(W / G)), sum = l => size(l.reduce((a, t) => a + t.bytes, 0)), audio = tracks.filter(t => !t.video), gone = audio.filter(t => t.off);
   return [h('h2', 'Què pesa la font'), h('p.muted.small', `Cada punt són ${size(unit)}. El vídeo s’encongirà amb el CRF; les pistes que conserves, no.`), tracks.map(t => {
     const n = Math.max(1, Math.round(t.bytes / unit)), col = t.video ? '#5f78c4' : t.off ? 'none' : '#e6eeff';
     return h('figure.dots' + (t.off ? '.off' : ''), h('figcaption', h('span', t.name), h('b', size(t.bytes))), h('svg', { viewBox: `0 0 ${cols * G} ${Math.ceil(n / cols) * G}`, width: cols * G, height: Math.ceil(n / cols) * G, 'aria-hidden': 'true' },
       Array.from({ length: n }, (_, i) => h('circle', { cx: (i % cols + .5) * G, cy: (Math.floor(i / cols) + .5) * G, r: t.off ? 2 : 2.5, fill: col, stroke: t.off ? '#5a6da8' : 'none', opacity: t.off ? 1 : .6 + .4 * ((i * 37 % 11) / 11) }))));
-  }), h('p.sum', h('b', sum(audio.filter(t => !t.off))), ' d’àudio al fitxer final', gone.length ? h('span.muted', `, ${sum(gone)} menys que la font`) : null)];
+  }), h('p.sum', h('b', sum(audio.filter(t => !t.off))), ' d’àudio al fitxer final', audio.some(t => t.flac && !t.off) ? h('span.muted', ', més o menys: el que passa a FLAC canviarà') : null, gone.length ? h('span.muted', `, ${sum(gone)} menys que la font`) : null)];
 }
 
 /** The bitrate of the source, on the same margins as the chart above it, with the samples that were taken. */

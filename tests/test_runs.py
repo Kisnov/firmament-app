@@ -1,11 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
-from server import chain, system
+from server import chain, lossless, system
 from server.base import Error, digest, read, write
 from tests.support import temporary
 from server.runs import Runs, series_locked
@@ -163,7 +165,7 @@ class LaunchTests(unittest.TestCase):
         self.approve()
         self.assertEqual(self.start(), self.start())
         self.launch.assert_called_once()
-        self.assertTrue(self.launch.call_args.args[0][3].endswith("auto.py"))
+        self.assertTrue(self.launch.call_args.args[0][3].endswith("lossless.py"))  # and then auto.py
         self.child.poll.return_value = 1
         self.assertEqual(self.runs.records(self.job)[0]["code"], 1)
 
@@ -224,6 +226,54 @@ class LaunchTests(unittest.TestCase):
             commands = [c.args[0] for c in call.call_args_list]
             self.assertEqual([Path(cmd[3]).name for cmd in commands], ["rehearse.py", "encode.py", "verify.py", "crops.py"])
             self.assertFalse(any("--full" in cmd for cmd in commands))
+
+    def test_a_series_makes_its_crops_at_the_end(self):
+        tools, season = self.root / "fake", Path(chain.__file__).with_name("season.py")
+        for ep in ("E01", "E02"):
+            write(self.job / "episodes" / ep / "job.json", {})
+        write(self.job / "episodes/E01/encode_state.json", {})
+        write(tools / "crops.py", b"import pathlib, sys\npathlib.Path(sys.argv[1], 'made').touch()\nprint('noise')\nsys.exit(1)")
+        made = self.job / "episodes/E01/made"
+
+        def ends(line, code):
+            made.unlink(missing_ok=True)
+            write(tools / "series.py", f"import pathlib, sys\npathlib.Path(sys.argv[1], 'series.log').write_text('[1] x\\n[1] {line}\\n')\nsys.exit({code})".encode())
+            done = subprocess.run([sys.executable, "-B", "-u", str(season), str(self.job)], cwd=tools, capture_output=True, text=True)
+            self.assertEqual(done.returncode, code)  # crops that fail do not count
+            self.assertNotIn("noise", done.stdout)
+            self.assertEqual("Crops 1/1 E01" in done.stdout, made.exists())
+            return made.exists()
+
+        self.assertTrue(ends("SERIES DONE: 1 episodes.", 0))
+        self.assertTrue(ends("E02: STOP, encode failed", 1))
+        self.assertFalse(ends("Another series.py is already running on this folder", 0))
+        (self.job / "STOP").touch()
+        self.assertFalse(ends("STOP file found: stopping cleanly", 0))
+        self.assertFalse(ends("SERIES DONE: 1 episodes.", 0))
+
+    def test_flac_before_the_encode(self):
+        write(self.cfg, dict(self.settings, flac_tids=[1, 3]))
+        table = self.job / "audio/audio_flac.json"
+
+        def run(code=0):
+            with patch("server.lossless.subprocess.call", return_value=code) as call:
+                return lossless.main(self.job), [Path(c.args[0][3]).name for c in call.call_args_list]
+
+        self.assertEqual(run(), (0, ["audio_flac.py", "auto.py"]))
+        self.assertEqual(run(1), (1, ["audio_flac.py"]))  # nothing is encoded without its audio
+        write(table, {"1": dict(ok=True)})
+        for tid in (1, 3):
+            write(self.job / f"audio/audio_{tid}.flac.mka", b"")
+        self.assertEqual(run()[1], ["audio_flac.py", "auto.py"])
+        write(table, {"1": dict(ok=True), "3": dict(ok=True)})
+        self.assertEqual(run()[1], ["auto.py"])
+        table.unlink()
+        write(self.cfg, dict(self.settings, flac_tids=[1], crf=None))
+        self.assertEqual(run()[1], ["auto.py"])  # it only calibrates
+        with patch("server.chain.subprocess.call", return_value=0) as call:
+            write(self.cfg, dict(self.settings, flac_tids=[1]))
+            chain.main(self.job)
+        self.assertEqual(Path(call.call_args_list[0].args[0][3]).name, "audio_flac.py")
 
     def test_no_auto_second_run_on_calibrate(self):
         self.start("calibrate")

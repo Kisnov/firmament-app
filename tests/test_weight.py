@@ -42,6 +42,8 @@ class WeightTests(unittest.TestCase):
         self.assertEqual(self.weigh(mkvmerge_extra=extra)["unknown"], 1)
         write(flac, b"x" * 700)
         self.assertEqual(self.weigh(mkvmerge_extra=extra), dict(video=40000, kept=3305, unknown=0, rough=False))
+        extra[-1] = "{jobdir}/audio/audio_2.flac.mka"  # made from a track of the source: until it is there, about as heavy
+        self.assertEqual(self.weigh(mkvmerge_extra=extra), dict(video=40000, kept=4105, unknown=0, rough=True))
 
     def test_what_is_not_known_is_said(self):
         tracks = self.metas[self.film.name]["tracks"]

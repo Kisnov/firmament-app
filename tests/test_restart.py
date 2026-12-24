@@ -275,6 +275,7 @@ class CutTests(test_queue.QueueTests):
 class ChainTests(unittest.TestCase):
     def test_stops_at_the_first_failure(self):
         with patch("server.chain.subprocess.call", side_effect=[0, 3, AssertionError]) as call, temporary() as job:
+            write(job / "job.json", {})
             self.assertEqual(chain.main(job), 3)
             self.assertEqual(call.call_count, 2)
 

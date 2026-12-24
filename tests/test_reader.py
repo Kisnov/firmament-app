@@ -175,6 +175,112 @@ class ReaderTests(unittest.TestCase):
         self.assertIn("Ha fallat la verificaci", texts())
         self.assertNotIn("entrellaçada", texts())
 
+    def test_a_failure_says_its_step_and_what_to_do(self):
+        write(self.job / "job.json", dict(crf=20, profile="film"))
+        write(self.job / "encode.log", b"[10:00] Source x: 3 chunks x 100 frames\n[10:01] Chunk 2/3: frames 100-199\n[10:02] ERROR: ffmpeg failed on chunk 1\n")
+        log = self.job / "lab_runs/a.log"
+        run = dict(id="a", tool="chain", log="lab_runs/a.log", start=time.time() + 5, code=1, running=False, unknown=False)
+        self.runs.records.return_value = [run]
+
+        def alert():
+            alerts = [a for a in self.reader.snapshot()["alerts"] if a["level"] == "bad"]
+            self.assertEqual(len(alerts), 1, alerts)  # told once, though two logs say it
+            return alerts[0]
+
+        self.assertEqual((alert()["step"], alert()["text"]), ("encode", "Ha fallat l’encode."))
+        for free, said in ((5e9, "només queden 5 GB"), (5e11, "Al disc hi ha espai")):
+            with patch("server.reader.shutil.disk_usage", return_value=Mock(free=free)):
+                self.assertIn("chunk 2.", alert()["help"])
+                self.assertIn(said, alert()["help"])
+        write(log, b"Error writing trailer: No space left on device\n")
+        self.assertIn("El disc s’ha omplert", alert()["help"])
+        self.assertFalse(alert()["kept"])
+        self.assertNotIn("es conserven", alert()["help"])
+        write(self.job / "chunks/chunk_000.mkv", b"")
+        self.assertTrue(alert()["kept"])
+        self.assertIn("es conserven", alert()["help"])
+        write(self.job / "encode_state.json", {})
+        write(self.job / "encode.log", b"[10:00] Source x\n[10:09] DONE: x\n")
+        self.assertEqual(alert()["step"], "verify")
+        write(self.job / "verify_result.json", dict(packets_src=9, packets_enc=9, alignment_bad=1))
+        wrong = [a for a in self.reader.snapshot()["alerts"] if a.get("step")]
+        self.assertEqual([a["step"] for a in wrong], ["verify"])  # it wrote its result and stopped the chain
+        self.assertIn("no quadra", wrong[0]["help"])
+        write(self.job / "verify_result.json", dict(packets_src=9, packets_enc=9, alignment_bad=0))
+        self.assertEqual(alert()["step"], "crops")
+        (self.job / "encode_state.json").unlink()
+        (self.job / "verify_result.json").unlink()
+        run["tool"] = "crops"
+        self.assertEqual(alert()["step"], "crf")
+        run["tool"] = "calibrate"
+        self.assertEqual(alert()["step"], "calibrate")
+        run.update(code=None, running=True, owned=True)
+        self.assertFalse([a for a in self.reader.snapshot()["alerts"] if a["level"] == "bad"])
+
+    def test_a_cut_source_and_an_encode_stopped_from_outside(self):
+        """The logs that real encodes of a short clip left."""
+        write(self.job / "job.json", dict(crf=20, profile="film"))
+        write(self.job / "encode.log", "[19:32:53] Source ñ.mkv: 24.000 fps, first frame 0.000s, 5 chunks x 360 frames\n[19:32:53] Chunk 1/5: frames 0-359\n"
+              "[19:34:37] Chunk 1 OK: 360 frames in 1.7 min (3.5 fps)\n[19:37:55] Chunk 4/5: frames 1080-1439\n".encode())
+        write(self.job / "chunks/chunk_000.mkv", b"")
+        write(self.job / "auto.log", b"[19:32:53] encode x\n[19:37:55] ERROR: encode failed, stopping\n")
+        log = self.job / "lab_runs/a.log"
+        write(log, b"Terminated\n[19:37:55] ERROR: encode failed, stopping\n")
+        self.runs.records.return_value = [dict(id="a", tool="auto", log="lab_runs/a.log", start=time.time() - 60, code=1, running=False, unknown=False)]
+
+        def told():
+            snap = self.reader.snapshot()
+            self.assertEqual(len(snap["alerts"]), 1, snap["alerts"])
+            self.assertIsNone(snap["titles"][0]["cut"])  # not told twice
+            return snap["alerts"][0]
+
+        self.assertIn("chunk 4. Els chunks acabats es conserven", told()["help"])
+        self.assertTrue(told()["kept"])
+        write(log, b"  File \"common.py\", line 376, in count_packets\nRuntimeError: ffprobe.exe failed (1): x/chunks/chunk_003.mkv.tmp.mkv: End of file\n")
+        self.assertIn("La font sembla tallada o malmesa: a partir de 0:45", told()["help"])
+        self.assertFalse(told()["kept"])  # its last chunk may be short: nothing to go on from
+
+    def test_a_series_says_what_failed_in_which_episode(self):
+        write(self.job / "series.json", dict(expected=2, job=dict(crf=20)))
+        write(self.job / "series.log", b"[10:00] E01: encode\n[10:09] E01: STOP, encode failed (see x)\n")
+        write(self.job / "episodes/E01/encode.log", b"[10:01] ERROR: there is already a file at x and it is not touched.\n")
+        self.runs.records.return_value = [dict(id="a", tool="series", log="lab_runs/a.log", start=time.time() + 5, code=1, running=False, unknown=False)]
+        alerts = [a for a in self.reader.snapshot()["alerts"] if a["level"] == "bad"]
+        self.assertEqual([a["text"] for a in alerts], ["E01: ha fallat l’encode, i la sèrie s’ha aturat."])
+        self.assertIn("A sortida ja hi ha", alerts[0]["help"])
+
+    def test_the_audio_goes_to_flac_first(self):
+        write(self.job / "job.json", dict(crf=20))
+        write(self.job / "auto.log", b"[10:00] crops x --samples 20\n")
+        log, run = self.job / "lab_runs/a.log", dict(id="a", tool="auto", log="lab_runs/a.log", start=time.time() + 5, code=None, running=True, owned=True)
+        self.runs.records.return_value = [run]
+        write(log, b"FLAC: tracks 1\n[10:01] Track 1: dts DTS-HD MA\n")
+        self.assertEqual(self.reader.snapshot()["active"][0]["stage"], "FLAC")
+        write(log, b"FLAC: tracks 1\nFLAC: done\n[10:02] encode x\n")
+        self.assertNotEqual(self.reader.snapshot()["active"][0]["stage"], "FLAC")
+        write(log, b"FLAC: tracks 1\nFLAC: FAILED\n")
+        self.runs.records.return_value = [dict(run, running=False, code=1)]
+        alert, = self.reader.snapshot()["alerts"]
+        self.assertEqual((alert["level"], alert["step"]), ("bad", "encode"))
+        self.assertIn("FLAC", alert["text"])
+
+    def test_the_crops_that_come_after_a_series(self):
+        write(self.job / "series.json", dict(expected=2, job=dict(crf=20)))
+        write(self.job / "series.log", b"[10:00] E02: verify\n[10:09] SERIES DONE: 2 episodes. Summary: x\n")
+        for ep in ("E01", "E02"):
+            write(self.job / "episodes" / ep / "encode_state.json", {})
+            write(self.job / "episodes" / ep / "verify_result.json", dict(alignment_bad=0))
+        log, run = self.job / "lab_runs/a.log", dict(id="a", tool="series", log="lab_runs/a.log", start=time.time(), code=None, running=True, owned=True)
+        write(log, b"[10:09] SERIES DONE: 2 episodes.\nCrops 1/2 E01\nCrops 2/2 E02\n")
+        self.runs.records.return_value = [run]
+        snap = self.reader.snapshot()
+        active = snap["active"][0]
+        self.assertEqual([active[k] for k in ("tool", "stage", "ep", "done", "expected", "pct", "etaAll")], ["series", "crops", "E02", 1, 2, .5, None])
+        self.assertEqual({e["state"] for e in snap["titles"][0]["episodes"]}, {"done"})
+        self.assertNotIn("Falten els crops", str(snap["alerts"]))
+        self.runs.records.return_value = [dict(run, running=False, code=0)]
+        self.assertIn("Falten els crops: E01, E02.", str(self.reader.snapshot()["alerts"]))  # none was made: it says so
+
     def test_cut_short(self):
         write(self.job / "job.json", dict(crf=20))
         run = dict(id="a", tool="auto", log="lab_runs/a.log", start=1, code=None, running=False, unknown=False)

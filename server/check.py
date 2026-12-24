@@ -1,5 +1,6 @@
 """Does a finished file hold what the person decided? Tracks, flags, lengths and picture size, against job.json."""
 from pathlib import Path
+import re
 import subprocess
 
 from .base import Error
@@ -26,6 +27,7 @@ def tracks(path):
 
 def wanted(cfg, source):
     """The tracks encode.py asked mkvmerge for, in order: its own arguments, read back. Also whether the order was asked for."""
+    copies = {}  # number of a file made from a track of the source: that track
     files, order = {0: ([(0, "video")], {("--language", 0): cfg["video_language"]} if cfg.get("video_language") else {})}, []
 
     def close(number, found, options):
@@ -47,6 +49,8 @@ def wanted(cfg, source):
                 tid, _, value = next(it).partition(":")
                 options[arg, int(tid)] = value
             else:  # one file with one track
+                if made := re.search(r"audio_(\d+)\.\w+\.mka$", arg):
+                    copies[number] = int(made[1])
                 close(number, [(0, "subtitles" if arg.lower().endswith(".srt") else "audio")], options)
                 options, number = {}, number + 1
         if found is not None:
@@ -54,7 +58,7 @@ def wanted(cfg, source):
 
     collect(cfg.get("mkvmerge_source_args", ["--no-video"]), 1, [(t["id"], t["type"]) for t in source])
     collect(cfg.get("mkvmerge_extra", []), 2)
-    rows = {f"{n}:{tid}": dict(id=(n, tid), type=kind, options={k[0]: v for k, v in options.items() if isinstance(k, tuple) and k[1] == tid})
+    rows = {f"{n}:{tid}": dict(id=(n, tid), source=tid if n == 1 else copies.get(n), type=kind, options={k[0]: v for k, v in options.items() if isinstance(k, tuple) and k[1] == tid})
             for n, (found, options) in files.items() for tid, kind in found}
     ordered = [rows.pop(key) for key in order if key in rows]
     return ordered + sorted(rows.values(), key=lambda r: RANK.get(r["type"], 3)), bool(order)
@@ -106,7 +110,7 @@ def problems(cfg, output):
             if mine is None or length is None:
                 out.append(f"{who} no diu quant dura.")
             elif length - mine > SHORT:
-                before = seconds(next((t for t in origin if want["id"] == (1, t["id"])), {}))
+                before = seconds(next((t for t in origin if want["source"] == t["id"]), {}))
                 if before is None or before - mine > SAME:
                     out.append(f"{who} s’acaba {length - mine:.0f} s abans que el vídeo.")
     size = next((t["properties"].get("pixel_dimensions") for t in found if t["type"] == "video"), None)

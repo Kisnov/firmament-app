@@ -1,6 +1,7 @@
 """Read the small workspace artifacts. No tools run here."""
 import os
 import re
+import shutil
 import statistics
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ ENCODES = ("encode", "auto", "chain", "series", "patch", "trim")
 LEAD = 8  # packets at the start of a source that may decode to no frame (an open GOP), as encode.py allows
 SAMPLE = 60  # seconds that calibrate.py encodes at each point
 
-NAMES = dict(analyze="l’anàlisi", survey="l’anàlisi", calibrate="el calibratge", auto="el flux automàtic", chain="el flux d’encode", encode="l’encode",
+NAMES = dict(analyze="l’anàlisi", survey="l’anàlisi", elsewhere="la comparació de les pistes d’àudio", calibrate="el calibratge", auto="el flux automàtic", chain="el flux d’encode", encode="l’encode",
              verify="la verificació", crops="els crops", episodes="els crops dels episodis", moments="els crops dels moments", series="la sèrie",
              patch="el retoc", trim="el tall")
 
@@ -24,6 +25,71 @@ NAMES = dict(analyze="l’anàlisi", survey="l’anàlisi", calibrate="el calibr
 def has_failed(tool):
     name = NAMES.get(tool, tool)
     return f"{'Han' if name.startswith('els ') else 'Ha'} fallat {name}"
+
+
+STEP = dict(analyze="source", survey="source", elsewhere="decisions", calibrate="calibrate", encode="encode", patch="encode", trim="encode", verify="verify",
+            crops="crops", episodes="crops", moments="crops")  # the step of a title that each tool does
+
+RETRY = dict(decisions="La font no s’ha tocat. Torna-la a provar des de les decisions. No cal per continuar.",
+             source="La font no s’ha tocat. Torna-la a analitzar, o passa a les decisions.",
+             calibrate="Torna a calibrar: les mostres ja mesurades s’aprofiten.",
+             verify="L’encode ja està fet i no es perd. Torna’l a verificar.",
+             crops="L’encode ja està fet i no es perd. Torna a fer els crops.")
+
+# What encode.py says when it stops -> why, and what a person can do. The first that fits.
+KEPT = "Els chunks acabats es conserven."
+REMEDIES = (
+    (r"No space left on device|not enough space on the disk", f"El disc s’ha omplert. Allibera espai i reprèn l’encode. {KEPT}"),
+    (r"there is already a file at", f"A sortida ja hi ha un fitxer amb aquest nom, i no s’ha tocat: pot ser un encode bo. Mira què és abans de decidir res. {KEPT}"),
+    (r"dovi_tool is not installed", "La font té Dolby Vision i falta el programa dovi_tool. Instal·la’l i torna-ho a provar: encara no s’ha encodat res."),
+    (r"encoded with other settings", "Els chunks que hi ha són d’unes altres decisions. Torna a posar les d’abans, o recicla a mà la carpeta chunks per començar de nou."),
+    (r"were set aside", "Algun chunk havia perdut frames i s’ha apartat. Reprèn-lo: només es refarà el que falta."),
+    (r"finished file stays at", "L’encode està acabat, però no s’ha pogut deixar a sortida. Mira si hi ha espai i si la carpeta es pot escriure, i reprèn l’encode."),
+)
+
+
+def room(log):
+    """Whether the disk is why, as far as its free space can tell now."""
+    free = shutil.disk_usage(log.parent).free / 1e9
+    return f"Al disc només queden {free:.0f} GB: allibera espai i reprèn l’encode." if free < 20 else "Al disc hi ha espai: reprèn l’encode."
+
+
+def kept(folder):
+    """Whether an encode that stopped left whole chunks to go on from."""
+    return any(not path.name.endswith(".tmp.mkv") for path in children(folder / "chunks", "chunk_*.mkv"))
+
+
+def spoiled(log, run):
+    """Where a source that is cut or damaged stops giving frames ("m:ss"), or None. encode.py ends there with no error in its log: FFmpeg
+    made a chunk without a frame, and counting them is what failed."""
+    said = tail(log).rsplit("] Source ", 1)[-1]
+    chunk = re.findall(r"Chunk (\d+)/\d+: frames (\d+)-", said)
+    fps = re.search(r": (\d+(?:\.\d+)?) fps,", said[:300])
+    if run and chunk and fps and not re.search(r"^\[[\d:]+\] ERROR", said, re.M):
+        if re.search(r"in count_packets\b", tail(run)) and f"chunk_{int(chunk[-1][0]) - 1:03d}.mkv.tmp.mkv" in tail(run):
+            seconds = int(int(chunk[-1][1]) / float(fps[1]))
+            return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def remedy(log, run=None):
+    """Why an encode stopped and what to do, from its log and from what its run printed."""
+    text = reason(log, run)
+    return text if kept(log.parent) else text.replace(KEPT, "").replace("  ", " ").replace("reprèn l’encode", "torna-ho a provar").replace("reprendre’l", "tornar-ho a provar").strip()
+
+
+def reason(log, run):
+    if at := spoiled(log, run):
+        return (f"La font sembla tallada o malmesa: a partir de {at}, com a molt tard, ja no en surt cap frame. Torna-la a copiar i a analitzar. "
+                "Abans de tornar a encodar, recicla a mà la carpeta chunks: l’últim chunk fet pot estar incomplet.")
+    said = tail(log).rsplit("] Source ", 1)[-1]
+    error = (re.findall(r"^\[[\d:]+\] ERROR:? *(.+)", said, re.M) or [""])[-1]
+    for pattern, text in REMEDIES:
+        if re.search(pattern, error) or run and re.search(pattern, tail(run)):
+            return text
+    failed, begun = re.match(r"ffmpeg failed on chunk (\d+)", error), re.findall(r"Chunk (\d+)/\d+:", said)
+    if failed or begun and not error and "Joined video" not in said:  # without an error: encode.py itself was stopped
+        return f"S’ha aturat al chunk {int(failed[1]) + 1 if failed else begun[-1]}. {KEPT} {room(log)} Si torna a fallar al mateix lloc, mira’n el registre."
+    return f"{KEPT} Mira’n el registre abans de reprendre’l."
 
 
 def explain(text):
@@ -252,6 +318,18 @@ def group(config):
     return next((m[1] for m in found if m), None)
 
 
+def converting(lines):
+    """Whether the tracks that go to FLAC are being made now, before the encode (lossless.py)."""
+    said = [line for line in lines if line.startswith("FLAC: ")]
+    return bool(said) and said[-1].startswith("FLAC: tracks")
+
+
+def comparing(job, run):
+    """(which, of how many, episode) whose crops a run is making after a series, or None."""
+    found = re.findall(r"(?m)^Crops (\d+)/(\d+) (.+?)\s*$", tail(safe(job, job / run["log"]))) if run.get("tool") in ("series", "episodes") else None
+    return found and (int(found[-1][0]), int(found[-1][1]), found[-1][2])
+
+
 def natural(name):
     return [int(s) if s.isdigit() else s for s in re.split(r"(\d+)", name)]
 
@@ -283,12 +361,31 @@ class Reader:
                 titles.append(self.empty(job, "other"))
         return dict(titles=titles, alerts=self.alerts, active=self.active)
 
-    def alert(self, job, text, log=None, level="warn"):
-        row = dict(titleId=ident(job), level=level, text=text)
+    def alert(self, job, text, log=None, level="warn", **more):
+        row = dict(titleId=ident(job), level=level, text=text, **more)
         if log and log.is_file():
             row["logId"] = ident(log)
             self.logs[ident(log)] = log
         self.alerts.append(row)
+
+    def failure(self, job, tool, log, text=None):
+        """A tool of a film ended badly: at which step, and what can be done."""
+        encoded = safe(job, job / "encode_state.json").exists()
+        check = read(safe(job, job / "verify_result.json"), {})
+        wrong = check.get("alignment_bad") or check.get("dolby_vision_bad")
+        if tool == "chain":  # it does all the steps: the first one without its result is the one that failed
+            tool = "encode" if not encoded else "verify" if not check or wrong else "crops"
+        step = STEP.get(tool)
+        if tool == "crops" and not encoded:  # those of the samples
+            step = "crf"
+        more = dict(step=step) if step else {}
+        if step == "encode":
+            more.update(help=remedy(safe(job, job / "encode.log"), log), kept=kept(job) and not spoiled(safe(job, job / "encode.log"), log))
+        elif step == "verify" and wrong:
+            more["help"] = "El vídeo no quadra amb la font, i tornar-lo a verificar donarà el mateix. Mira’n el registre."
+        elif step:
+            more["help"] = RETRY.get(step, "Torna a fer els crops de les mostres.")
+        self.alert(job, text or f"{has_failed(tool)}.{'' if step else ' Mira’n el registre.'}", log, "bad", **more)
 
     def unchanged(self, path, make, *beside):
         """make(), again only when one of these files has changed. What was written just now may change again with the same date."""
@@ -384,9 +481,14 @@ class Reader:
         if records and records[0].get("code") and not records[0].get("stopped") and not failed:
             r = records[0]
             log = safe(job, job / r["log"])
-            self.alert(job, "Ha fallat l’assaig de Dolby Vision, i l’encode no ha començat. Mira’n el registre."
-                       if r["tool"] == "chain" and "Dolby Vision rehearsal FAILED" in tail(log) else f"{has_failed(r['tool'])}. Mira’n el registre.",
-                       log, "bad")
+            if r["tool"] == "chain" and "Dolby Vision rehearsal FAILED" in tail(log):
+                self.alert(job, "Ha fallat l’assaig de Dolby Vision, i l’encode no ha començat.", log, "bad", step="encode",
+                           help="No s’ha perdut res. Mira’n el registre abans de tornar-ho a provar.")
+            elif r["tool"] in ("auto", "chain") and "\nFLAC: FAILED" in tail(log):
+                self.alert(job, "No s’ha pogut passar l’àudio a FLAC, i l’encode no ha començat.", log, "bad", step="encode",
+                           help="La font no s’ha tocat. Torna-ho a provar, o desmarca el FLAC a les decisions i la pista es copiarà tal com és.")
+            elif r["tool"] != "series" or not re.search(r": STOP,.*$", tail(safe(job, job / "series.log"))):  # the series says it better
+                self.failure(job, r["tool"], log)
         t.update(patch=about(data, self.root), trim=about(data, self.root, "trim"))
         if series:
             self.series(job, cfg, t, run, records)
@@ -418,7 +520,8 @@ class Reader:
             for reason in t["verdict"]["reasons"]:
                 self.alert(job, reason, level="bad" if t["verdict"]["state"] == "reject" else "warn")
         p = news(job, job)
-        if p and (gone or not encoded) and not (run or p.get("live") or p.get("error")):  # the old results stay while it is encoded again
+        told = failed or any(a["titleId"] == t["id"] and a.get("step") == "encode" for a in self.alerts)  # it failed: that says more than a cut
+        if p and not told and (gone or not encoded) and not (run or p.get("live") or p.get("error")):  # the old results stay while it is encoded again
             if gone:
                 t["step"] = "encode"
             left = remaining(p)
@@ -427,7 +530,12 @@ class Reader:
         auto = safe(job, job / "auto.log")
         last = tail(auto).splitlines()
         if failed and not run:
-            self.alert(job, explain(failed), auto, "bad")
+            tool = re.fullmatch(r"(\w+) failed, stopping", failed)
+            if tool:
+                logs = [job / r["log"] for r in records[:1]] + [job / "encode.log"] * (tool[1] == "encode")  # auto.log only says which tool failed
+                self.failure(job, tool[1], next((log for log in logs if safe(job, log).is_file()), auto), explain(failed))
+            else:
+                self.alert(job, explain(failed), auto, "bad", **{"step": "crf"} if failed.startswith("no CRF") else {})
         elif (not t["cut"] and records and records[0]["tool"] == "auto" and records[0].get("code") is None and not records[0].get("stopped")
               and not run and not records[0].get("unknown") and last and not re.search("DONE|PAUSE", last[-1])):
             # Exit codes are lost when the app was closed, but the log says how far it got.
@@ -435,7 +543,8 @@ class Reader:
         elif last and "PAUSE: CRF" in last[-1] and not encoded and not t["cropsSeen"]:
             self.alert(job, "Mira els crops abans de confirmar el CRF.", auto)
         if p.get("error"):
-            self.alert(job, "Ha fallat l’encode.", job / "encode.log", "bad")
+            if not run and not any(a["titleId"] == t["id"] and a.get("step") == "encode" for a in self.alerts):
+                self.failure(job, "encode", job / "encode.log")
             p = {}
         if run or p.get("live"):
             if run and run["tool"] not in ("encode", "auto", "chain", "patch", "trim"):
@@ -479,6 +588,12 @@ class Reader:
             if seen.get("pct"):
                 active["pct"], spent = seen["pct"], time.time() - seen["start"]
                 active["eta"] = spent * (1 / seen["pct"] - 1) if spent > 10 else None
+        if tool == "elsewhere" and (said := [line for line in lines if line.startswith("== ")]):
+            active["pct"] = float(said[-1][3:])
+            if at := re.findall(r"(?m)^Comparing track \d+ \((\d+)/(\d+)\)", "\n".join(lines)):
+                active["done"], active["expected"] = int(at[-1][0]) - 1, int(at[-1][1])
+        if tool in ("auto", "chain") and converting(lines):
+            active["stage"], p = "FLAC", {}
         active.update({k: v for k, v in p.items() if k in active})
         if lines and (mtime(log) or 0) > (active["lastNews"] or 0):
             active.update(lastNews=mtime(log), lastLine=lines[-1][-200:])
@@ -495,10 +610,17 @@ class Reader:
         waiting = "waiting for more sources" in last
         running = series_locked(job) or run.get("tool") == "series"
         steps = re.findall(r"\] (\S+): (encode|verify|FLAC|E-AC-3|SRT)", "\n".join(lines))
-        ep, stage = steps[-1] if steps and running and not waiting else (None, None)
+        crops = comparing(job, run)
+        waiting = waiting and not crops
+        ep, stage = steps[-1] if steps and running and not waiting and not crops else (None, None)
         t.update(expected=cfg.get("expected"), cropsSeen=self.runs.approved(job), stopPending=safe(job, job / "STOP").exists(), episodes=[])
         if failure:
-            self.alert(job, f"{failure[1]}: ha fallat el procés de la sèrie.", log, "bad")
+            name, why = failure[1], last[failure.end():].strip()
+            what, todo = ("l’encode", remedy(safe(job, job / "episodes" / name / "encode.log"), safe(job, job / records[0]["log"]) if records else None)) if why.startswith("encode failed") else (
+                "la verificació", "El vídeo no quadra amb la font. Mira’n el registre abans de reprendre la sèrie.") if why.startswith("verify failed") else (
+                "la comprovació de les pistes", "No són com les del primer episodi. Mira’n el registre abans de reprendre la sèrie.") if why.startswith("track layout") else (
+                "la preparació de l’àudio o dels subtítols", "Mira’n el registre abans de reprendre la sèrie.")
+            self.alert(job, f"{name}: ha fallat {what}, i la sèrie s’ha aturat.", log, "bad", help=todo)
         if t["stopPending"]:
             msg = "S’aturarà en acabar l’episodi." if running else f"Esborra el fitxer STOP de {Path('jobs', job.name)} per reprendre la sèrie."
             self.alert(job, msg, log)
@@ -568,6 +690,9 @@ class Reader:
                 line = dict(lastNews=mtime(log), lastLine=last or None, done=done, expected=t["expected"])
                 if pace(rows.values()) and t["expected"] is not None:
                     line["etaAll"] = pace(rows.values()) * max(0, t["expected"] - done)
+            if crops:  # the encodes are over
+                stage, ep = "crops", crops[2]
+                line.update(done=crops[0] - 1, expected=crops[1], pct=(crops[0] - 1) / crops[1], etaAll=None)
             self.live(job, run, current, tool=run.get("tool", "series"), stage=stage or run.get("tool", "series"),
                       ep=ep, waiting=waiting, **line)
         reasons = []
@@ -576,6 +701,8 @@ class Reader:
                                 ("Sense VMAF sencer", unmeasured), ("Falten els crops", missing), ("Cal mirar els crops", unseen)):
             if episodes:
                 reasons.append(named(label, episodes))
+                if (episodes is missing or episodes is unseen) and (running or crops):  # they come at the end, and nobody can approve them until then
+                    continue
                 self.alert(job, reasons[-1], log, "bad" if episodes is bad or episodes is loss else "warn")
         enough = t["expected"] is not None and done >= t["expected"]
         complete = enough and not rest  # one more than expected counts too

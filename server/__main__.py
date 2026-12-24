@@ -119,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.pour(data)
         if route[2:3] == ["audio"] and isinstance(data, bytes):
             return self.send(data, mime="application/octet-stream", immutable=route[4] == "wave" and "v" in parse_qs(url.query))
+        if route[4:] == ["sound"]:
+            return self.send(data, mime="audio/wav")
         etag = None
         if route[2:] == ["snapshot"]:
             from .app import revision

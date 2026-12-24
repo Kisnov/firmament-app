@@ -4,6 +4,7 @@ import { get, post, run, id } from '../api.js';
 import { go, verb } from './cua.js';
 import { dots } from './charts.js';
 import { boxes, retall } from './retall.js';
+import { scene } from './escena.js';
 import { outline, surveyed, shared, follower, differences, presence, ranges } from './serie.js';
 
 const E = encodeURIComponent;
@@ -29,10 +30,14 @@ function codec(c = '') {
   if (/PCM/i.test(c)) return 'LPCM'; if (/PGS/i.test(c)) return 'PGS'; if (/SRT|SubRip/i.test(c)) return 'SRT'; if (/ASS|SSA|SubStation/i.test(c)) return 'ASS';
   return /^(FLAC|AAC|Opus|MP3)/i.exec(c)?.[1].toUpperCase().replace('OPUS', 'Opus') ?? c;
 }
+/** FLAC keeps all of a DTS-HD MA track, but not the objects of DTS:X, that mkvmerge calls the same (`profile` = what ffprobe says). */
+export const exact = t => t.profile === 'DTS-HD MA', objects = t => /DTS:X/.test(t.profile ?? '');
+/** The name of a track after it goes to FLAC, or comes back. What the person wrote besides stays. */
+export const recoded = (name, flac) => flac ? name.replace(/\bDTS-HD MA\b/, 'FLAC') : name.replace(/\bFLAC\b/, 'DTS-HD MA');
 const chan = n => ({ 1: '1.0', 2: '2.0', 3: '2.1', 6: '5.1', 7: '6.1', 8: '7.1' })[n] ?? (n ? String(n) : '');
 export function nameOf(t) {
   const L = own(lang(t.language)); if (!L) return t.name ?? '';
-  if (t.type === 'audio') return [t.commentary ? L[3] : L[0], codec(t.codec), chan(t.channels)].filter(Boolean).join(' ');
+  if (t.type === 'audio') return [t.commentary ? L[3] : L[0], t.flac ? 'FLAC' : codec(t.codec), chan(t.channels)].filter(Boolean).join(' ');
   return `${t.commentary ? L[3] : L[0]} ${t.hi ? 'SDH' : t.forced ? L[1] : L[2]} (${codec(t.codec)})`;
 }
 const rank = t => { const i = ['cat', 'spa'].indexOf(lang(t.language)); return i >= 0 ? i : t.original ? 2 : 3; }, kind = t => t.commentary ? 3 : t.forced ? 0 : t.hi ? 2 : 1;
@@ -86,18 +91,18 @@ export function lines({ count, noise, rows }, mark, language) {
 }
 /** How many of them are shown. */
 export const shown = ({ count, rows }) => (!count ? 'Cap subtítol amb text.' : count <= rows.length ? `${count === 1 ? 'L’únic subtítol' : `Els ${num(count)} subtítols`} que té.` : `${num(rows.length)} dels ${num(count)} subtítols, repartits de principi a final.`);
-/** The tracks of a file, audio and subtitles apart: what each one is called, how it is marked and in which order they go. `peek(t, ep)` reads what a text track says; `peek.eps`, the episodes to choose from, and `peek.ep` the first one. */
-export function trackTable(tracks, onchange, first, peek) {
+/** The tracks of a file, audio and subtitles apart: what each one is called, how it is marked and in which order they go. `peek(t, ep)` reads what a text track says; `peek.eps`, the episodes to choose from, and `peek.ep` the first one. `flac`: whether a track can be asked to go to FLAC. `after`: what goes below the audio. */
+export function trackTable(tracks, onchange, first, peek, flac, after) {
   const box = h('div'), focus = k => { const el = box.querySelector(`[data-k="${k}"]`); (el?.disabled ? el.parentNode.querySelector('button:not(:disabled)') : el)?.focus({ preventScroll: true }); };
   /** What the kept tracks add to the final file, and what is saved by leaving the others out. */
   const fact = (k, bytes, what) => h('div', h('dt', k), h('dd', size(bytes), h('small', what)));
   const total = () => {
     const sum = on => tracks.filter(t => !t.keep === !on).reduce((a, t) => a + (t.bytes ?? 0), 0), left = tracks.filter(t => !t.keep), dumb = tracks.filter(t => t.keep && t.type === 'audio' && t.bytes == null).length;
     return !tracks.some(t => t.bytes) ? null : h('div.weigh', { role: 'status' }, h('dl.facts', fact('Pistes que conserves', sum(true), `${num(tracks.length - left.length)} de ${num(tracks.length)}`), left.length ? fact(left.length === 1 ? 'La que treus' : 'Les que treus', sum(false), left.length < 4 ? words(left.map(t => t.name || `pista ${t.tid}`)) : `${num(left.length)} pistes`) : null),
-      h('p.muted.small', 'Es copien senceres: el CRF no les fa més petites.', dumb ? ` No hi compta ${dumb === 1 ? 'una pista d’àudio, que no diu' : `${num(dumb)} pistes d’àudio, que no diuen`} quant pesa${dumb === 1 ? '' : 'n'}.` : null));
+      h('p.muted.small', 'El CRF no les fa més petites.', dumb ? ` No hi compta ${dumb === 1 ? 'una pista d’àudio, que no diu' : `${num(dumb)} pistes d’àudio, que no diuen`} quant pesa${dumb === 1 ? '' : 'n'}.` : null, tracks.some(t => t.keep && t.flac) ? ' El que passa a FLAC hi compta pel que pesa ara: el pes nou només se sap quan està fet.' : null));
   };
   const top = Math.max(...tracks.map(t => t.bytes ?? 0));
-  const draw = () => { const act = document.activeElement, k = box.contains(act) ? act.dataset.k : null; box.replaceChildren(...['audio', 'subtitles'].filter(x => tracks.some(t => t.type === x)).flatMap(x => [table(x), first && x === 'audio' && !tracks.some(t => t.type === x && t.keep && t.original) ? h('p.muted.small.unmarked', 'Cap pista marcada com a original. La font no ho diu: marca-la tu si ho saps.') : null]).concat(total()).filter(Boolean)); if (k) focus(k); };
+  const draw = () => { const act = document.activeElement, k = box.contains(act) ? act.dataset.k : null; box.replaceChildren(...['audio', 'subtitles'].filter(x => tracks.some(t => t.type === x)).flatMap(x => [table(x), first && x === 'audio' && !after && !tracks.some(t => t.type === x && t.keep && t.original) ? h('p.muted.small.unmarked', 'Cap pista marcada com a original. La font no ho diu: marca-la tu si ho saps.') : null, x === 'audio' && flac && tracks.some(t => t.type === x && t.keep && (exact(t) || t.flac)) ? h('p.muted.small.unmarked', 'En FLAC, una pista DTS-HD MA sona exactament igual, i la llegeixen els televisors que no poden amb el DTS.') : null, x === 'audio' && tracks.some(t => t.type === 'subtitles') ? after : null]).concat(total(), tracks.some(t => t.type === 'subtitles') ? null : after).filter(Boolean)); if (k) focus(k); else if (box.contains(act)) act.focus({ preventScroll: true }); };
   /** Two kept tracks with one name cannot be told apart in a player. Said in place: drawing again would take the button that is being pressed. */
   const same = t => t.keep && !!t.name && tracks.slice(0, tracks.indexOf(t)).some(o => o.keep && o.type === t.type && o.name.trim() === t.name.trim()), named = () => { for (const el of box.querySelectorAll('.same')) el.hidden = !same(tracks.find(t => String(t.tid) === el.dataset.t)); };
   const twin = t => tracks.find(o => o !== t && o.keep && ['type', 'language', 'forced', 'hi', 'commentary'].every(k => (o[k] || false) === (t[k] || false)));
@@ -121,8 +126,10 @@ export function trackTable(tracks, onchange, first, peek) {
     const upd = (key, v, rename) => { t[key] = v; if (key === 'default' && v) tracks.forEach(o => { if (o !== t && o.type === t.type) o.default = false; }); if (rename) key === 'language' ? t.name = nameOf(t) : renew(t); draw(); onchange?.(t); };
     const move = (d, c) => { const j = i + d; if (tracks[j]?.type !== t.type) return; [tracks[i], tracks[j]] = [tracks[j], tracks[i]]; draw(); onchange?.(); focus(k(c)); };
     const tick = (key, l, rename) => h('label.flag' + (key === 'keep' ? '' : '.chip'), { title: MEANS[key] }, h('input', { type: 'checkbox', checked: !!t[key], 'data-k': k(key), 'aria-label': `${l}: ${what}`, onchange: e => upd(key, e.target.checked, rename) }), h('span', l));
+    const lossless = !flac || !t.keep ? null : exact(t) || t.flac ? h('label.flac.small', h('input', { type: 'checkbox', checked: !!t.flac, 'data-k': k('flac'), 'aria-label': `Passa a FLAC: ${what}`, onchange: e => { t.name = recoded(t.name, e.target.checked); upd('flac', e.target.checked); } }), h('span', 'Passa-la a FLAC, sense pèrdua'))
+      : objects(t) ? h('div.small.muted', 'Porta DTS:X. Es copia tal com és: en FLAC perdria el so amb objectes.') : null;
     return [h('tr', { class: [t.keep ? '' : 'off', t.peek?.open ? 'opened' : ''].filter(Boolean).join(' ') || null }, h('td', tick('keep', 'Conserva')),
-      h('td', h('input', { type: 'text', value: t.name, 'data-k': k('name'), 'aria-label': `Nom de la pista ${t.tid}`, onchange: e => { t.name = e.target.value; named(); onchange?.(t); } }), h('div.small.miss.same', { 'data-t': t.tid, hidden: !same(t) }, 'Ja hi ha una pista amb aquest nom: canvia-li, o al reproductor no les distingiràs.'), h('div.muted.small', t.from ? [h('span.from', t.from), ' '] : null, [t.names?.length > 1 ? `Ara ${t.was}` : t.was ? `Es deia «${t.was}»` : null, `${t.codec}${t.kbps ? `, ${num(t.kbps)}\u00a0kb/s` : ''}`].filter(Boolean).join('. ')), t.type === 'audio' && t.bytes !== undefined ? h('div.heft.small', t.bytes == null ? h('span.muted', 'No diu quant pesa') : [h('b', `${t.rough ? '≈ ' : ''}${size(t.bytes)}`), h('i', { 'aria-hidden': 'true', style: { '--w': t.bytes / top } }), t.names ? h('span.muted', ' entre tots els episodis') : null]) : null, holds || say ? h('div.holds.small', holds ? h('span.muted', holds, hollow(t)) : null, say ? h('button.quiet', { type: 'button', 'data-k': k('peek'), 'aria-expanded': String(!!t.peek?.open), 'aria-label': `Mira què diu: ${what}`, onclick: () => look(t) }, 'Mira què diu') : null) : null, t.why && (t.keep || !t.why.startsWith('Potser és la còpia')) ? h('div.small.why.' + (t.keep ? 'miss' : 'muted'), t.why) : t.keep ? null : twin(t) ? h('div.small.muted', `Ja hi va «${twin(t).name}», del mateix idioma.`) : null),
+      h('td', h('input', { type: 'text', value: t.name, 'data-k': k('name'), 'aria-label': `Nom de la pista ${t.tid}`, onchange: e => { t.name = e.target.value; named(); onchange?.(t); } }), h('div.small.miss.same', { 'data-t': t.tid, hidden: !same(t) }, 'Ja hi ha una pista amb aquest nom: canvia-li, o al reproductor no les distingiràs.'), h('div.muted.small', t.from ? [h('span.from', t.from), ' '] : null, [t.names?.length > 1 ? `Ara ${t.was}` : t.was ? `Es deia «${t.was}»` : null, `${t.codec}${t.kbps ? `, ${num(t.kbps)}\u00a0kb/s` : ''}`].filter(Boolean).join('. ')), t.type === 'audio' && t.bytes !== undefined ? h('div.heft.small', t.bytes == null ? h('span.muted', 'No diu quant pesa') : [h('b', `${t.rough ? '≈ ' : ''}${size(t.bytes)}`), h('i', { 'aria-hidden': 'true', style: { '--w': t.bytes / top } }), t.flac ? h('span.muted', 'ara, en DTS') : null, t.names ? h('span.muted', ' entre tots els episodis') : null]) : null, lossless, t.warned ? h('button.quiet.small.warned', { type: 'button', onclick: t.warned.show }, state('warn', t.warned.text)) : null, holds || say ? h('div.holds.small', holds ? h('span.muted', holds, hollow(t)) : null, say ? h('button.quiet', { type: 'button', 'data-k': k('peek'), 'aria-expanded': String(!!t.peek?.open), 'aria-label': `Mira què diu: ${what}`, onclick: () => look(t) }, 'Mira què diu') : null) : null, t.why && (t.keep || !t.why.startsWith('Potser és la còpia')) ? h('div.small.why.' + (t.keep ? 'miss' : 'muted'), t.why) : t.keep ? null : twin(t) ? h('div.small.muted', `Ja hi va «${twin(t).name}», del mateix idioma.`) : null),
       h('td', h('select.lang', { 'data-k': k('language'), 'aria-label': `Idioma: ${what}`, onchange: e => { t.why = null; upd('language', e.target.value, true); } }, t.language === 'und' ? h('option', { value: 'und', selected: true }, 'Tria’l') : null, [...LANGS, ...(t.language === 'und' || LANGS.some(l => l[0] === t.language) ? [] : [[t.language, t.language]])].map(([v, n]) => h('option', { value: v, selected: v === t.language }, n)))),
       h('td.marks', h('div', FLAGS[t.type].map(([key, l]) => tick(key, l, key !== 'default' && key !== 'original')))),
       h('td.order', [['up', 'Puja', 'M3 10l5-5 5 5', -1], ['down', 'Baixa', 'M3 6l5 5 5-5', 1]].map(([c, l, p, d]) => h('button.mini', { type: 'button', 'data-k': k(c), 'aria-label': `${l}: ${what}`, title: l, disabled: tracks[i + d]?.type !== t.type, onclick: () => move(d, c) }, h('svg', { viewBox: '0 0 16 16', 'aria-hidden': 'true' }, h('path', { d: p, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })))))), t.peek?.open ? h('tr.saying', h('td'), h('td', { colSpan: 4 }, h('div', h('div.which', t.peek.pick, t.peek.said), t.peek.body))) : null];
@@ -211,16 +218,19 @@ export async function nou(sourceId, poll, app) {
 
 /** What was saved before wins over the proposal. Null when job.json has no tracks from this form. */
 export function saved(config, tracks) {
-  const a = [...config?.mkvmerge_source_args ?? [], ...config?.mkvmerge_extra ?? []], at = k => a[a.indexOf(k) + 1]; if (!a.includes('--track-order')) return null;
+  const a = config?.mkvmerge_source_args ?? [], more = config?.mkvmerge_extra ?? [], at = k => a[a.indexOf(k) + 1], place = more.indexOf('--track-order'); if (place < 0) return null;
+  // Besides the source there are the tracks that go to FLAC: a file each, after its options.
+  const files = []; for (let i = 0, own = []; i < more.length; i++) if (more[i].startsWith('--')) own.push(more[i], more[++i]); else { files.push({ tid: +/audio_(\d+)\.flac\.mka$/.exec(more[i])?.[1], own }); own = []; }
   const only = t => { const k = t.type === 'audio' ? '--audio-tracks' : '--subtitle-tracks'; return a.includes(k) ? at(k).split(',').includes(String(t.tid)) : null; };
-  const order = at('--track-order').split(',').filter(x => x.startsWith('1:')).map(x => +x.slice(2)), FLAG = { '--default-track-flag': 'default', '--forced-display-flag': 'forced', '--hearing-impaired-flag': 'hi', '--commentary-flag': 'commentary', '--original-flag': 'original' };
-  const out = tracks.filter(t => t.type !== 'video').map(t => ({ ...t, was: t.was ?? t.name, language: lang(t.language), keep: order.includes(t.tid) && !a.includes(t.type === 'audio' ? '--no-audio' : '--no-subtitles') && (only(t) ?? true) })), by = new Map(out.map(t => [t.tid, t]));
-  a.forEach((k, i) => {
-    const m = /^(\d+):(.*)$/s.exec(a[i + 1] ?? ''), t = m && by.get(+m[1]); if (!t) return;
+  const order = more[place + 1].split(',').map(x => x.split(':').map(Number)).filter(([n]) => n).map(([n, tid]) => n > 1 ? files[n - 2]?.tid : tid), FLAG = { '--default-track-flag': 'default', '--forced-display-flag': 'forced', '--hearing-impaired-flag': 'hi', '--commentary-flag': 'commentary', '--original-flag': 'original' };
+  const out = tracks.filter(t => t.type !== 'video').map(t => ({ ...t, was: t.was ?? t.name, language: lang(t.language), flac: files.some(f => f.tid === t.tid), keep: order.includes(t.tid) && (files.some(f => f.tid === t.tid) || !a.includes(t.type === 'audio' ? '--no-audio' : '--no-subtitles') && (only(t) ?? true)) })), by = new Map(out.map(t => [t.tid, t]));
+  const read = (l, tid) => l.forEach((k, i) => {
+    const m = /^(\d+):(.*)$/s.exec(l[i + 1] ?? ''), t = m && by.get(tid ?? +m[1]); if (!t) return;
     if (k === '--language') t.language = m[2]; else if (k === '--track-name') t.name = m[2]; else if (FLAG[k]) t[FLAG[k]] = /^(1|yes)$/.test(m[2]);
   });
-  const place = t => t.keep ? order.indexOf(t.tid) : 1e6;
-  return out.sort((x, y) => (x.type === 'subtitles') - (y.type === 'subtitles') || place(x) - place(y));
+  read(a); for (const f of files) read(f.own, f.tid);
+  const rank = t => t.keep ? order.indexOf(t.tid) : 1e6;
+  return out.sort((x, y) => (x.type === 'subtitles') - (y.type === 'subtitles') || rank(x) - rank(y));
 }
 
 /** What defects.py suspects, in words. The whole line is in the report below. */
@@ -305,13 +315,19 @@ export async function decisions(t, poll, app) {
   };
   const map = others.length ? presence(groups) : null, aside = h('div.weights'), film = !many && sources[0].tracks.find(t => t.type === 'video' && t.bytes);
   /** In the place of the sky, that has nothing to show yet: the weight of every track. */
-  const weigh = w => { if (w) aside.w = w; const l = main.tracks.filter(t => t.type === 'audio' && t.bytes).map(t => ({ name: t.name, bytes: t.bytes, off: !t.keep })); if (aside.w && l.length) aside.replaceChildren(...dots([...film ? [{ name: 'Vídeo', bytes: film.bytes, video: true }] : [], ...l], aside.w).flat()); return l.length ? aside : null; };
-  const change = () => { dirty = true; map?.draw(); weigh(); check(); };
+  const weigh = w => { if (w) aside.w = w; const l = main.tracks.filter(t => t.type === 'audio' && t.bytes).map(t => ({ name: t.name, bytes: t.bytes, off: !t.keep, flac: t.flac })); if (aside.w && l.length) aside.replaceChildren(...dots([...film ? [{ name: 'Vídeo', bytes: film.bytes, video: true }] : [], ...l], aside.w).flat()); return l.length ? aside : null; };
+  const change = () => { dirty = true; map?.draw(); weigh(); called(); check(); };
+  /** The server changes the name of the finished file when no DTS-HD MA is left in it, and gives it back: said before it happens. */
+  const label = h('p.small.muted', { role: 'status' }), names = many ? d.config.rename?.map(r => r[1]) ?? [] : [d.config.output?.split(/[\\/]/).pop() ?? ''], called = () => {
+    const dts = groups.flatMap(g => g.tracks).filter(x => x.keep && /DTS-HD Master/i.test(x.codec)), all = dts.length > 0 && dts.every(x => x.flac), some = dts.some(x => x.flac);
+    label.textContent = all && names.some(n => /\bDTS-HD[ .]?MA\b/.test(n)) ? `Al nom ${many ? 'dels fitxers finals' : 'del fitxer final'}, «DTS-HD MA» passarà a ser «FLAC».` : some && !all ? `El nom ${many ? 'dels fitxers finals' : 'del fitxer final'} no canvia, perquè encara hi queda una pista DTS-HD MA.` : '';
+  };
   /** Of a group of episodes, the one that is measured if it is there. */
   const peek = eps => Object.assign((t2, ep) => get(`/titles/${id(t.id)}/subs?tid=${t2.tid}${ep ? `&ep=${E(ep)}` : ''}`), { eps, ep: eps && (eps.includes(more.sample) ? more.sample : eps[0]) });
-  for (const g of others) { g.lead = follower(main.tracks, g.tracks, g.before); if (!g.before) g.lead.follow(); g.table = trackTable(g.tracks, x => { g.lead.touch(x); change(); }, false, peek(g.eps)); g.diff = h('div', differences(main.tracks, g.tracks)); }
-  main.table = trackTable(main.tracks, () => { for (const g of others) { g.lead.follow(); g.table.draw(); g.diff.replaceChildren(...differences(main.tracks, g.tracks)); } change(); }, true, peek(main.eps));
-  const said = g => ({ tracks: g.tracks.map(({ tid, keep, name, language, default: df, forced, hi, commentary, original }) => ({ tid, keep, name, language, default: !!df, forced: !!forced, hi: !!hi, commentary: !!commentary, original: !!original })), order: g.tracks.filter(x => x.keep).map(x => x.tid) });
+  for (const g of others) { g.lead = follower(main.tracks, g.tracks, g.before); if (!g.before) g.lead.follow(); g.table = trackTable(g.tracks, x => { g.lead.touch(x); change(); }, false, peek(g.eps), true); g.diff = h('div', differences(main.tracks, g.tracks)); }
+  const place = many || main.tracks.filter(x => x.type === 'audio').length < 2 ? null : scene(t, main.tracks, app, () => main.table.draw());
+  main.table = trackTable(main.tracks, () => { for (const g of others) { g.lead.follow(); g.table.draw(); g.diff.replaceChildren(...differences(main.tracks, g.tracks)); } place?.changed(); change(); }, true, peek(main.eps), true, place); called();
+  const said = g => ({ tracks: g.tracks.map(({ tid, keep, name, language, default: df, forced, hi, commentary, original, flac }) => ({ tid, keep, name, language, default: !!df, forced: !!forced, hi: !!hi, commentary: !!commentary, original: !!original, flac: !!flac })), order: g.tracks.filter(x => x.keep).map(x => x.tid) });
   check();
   return [...head, wrong ? h('p.note.bad', h('b', `${wrong.k}: ${wrong.v.toLowerCase().replace(/\be(?=\d)/g, 'E')}. `), [wrong.when, wrong.what, wrong.todo].filter(Boolean).join(' ')) : null, more.unread?.length ? h('p.note.bad', `No es poden llegir ${ranges(more.unread)}. Mira si són sencers abans de decidir.`) : null, marked(...sources),
     h('form', { onkeydown: e => { if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); e.target.dispatchEvent(new Event('change', { bubbles: true })); } }, onsubmit: async e => { e.preventDefault(); const next = measure() && e.submitter !== just; save.disabled = just.disabled = true;
@@ -323,7 +339,7 @@ export async function decisions(t, poll, app) {
       h('h2', 'Perfil'), d.proposed ? h('p.muted.lead-in', `La carpeta del NAS d’on ve proposa ${d.proposed}.`) : null, grain ? h('p.muted.lead-in', `Gra ${grain.v.toLowerCase()}${many ? ' a l’episodi de mostra' : ''}. Si és imatge real, ${/molt|moderat/i.test(grain.v) ? 'el perfil que guarda el gra és «Pel·lícula amb gra»' : 'sol anar bé «Imatge real neta»'}.`) : null, (profiles.append(...PROFILES.map(([k, n, note]) => h('label.choice', h('input', { type: 'radio', name: 'profile', value: k, checked: profile === k, onchange: () => { profile = k; change(); } }), h('span', n, h('small', `Perfil ${k}, ${note}`))))), profiles),
       h('h2', 'Retall'), h('label', h('span', many ? 'Amplada:alçada:x:y, el mateix per a tots els episodis. Buit, no es retalla res.' : byHand ? 'Amplada:alçada:x:y. Tria’n un aquí sota o escriu-lo.' : 'Amplada:alçada:x:y. Buit, el busca sol i s’atura si no és clar.'), crop),
       !frames ? null : byHand ? frames.show() : h('details', { ontoggle: e => { if (e.target.open && e.target.children.length < 2) e.target.append(frames.show()); } }, h('summary', 'Mira’l sobre la font')),
-      h('h2', 'Pistes'), h('p.muted', main.before ? 'Tal com ho vas desar.' : 'Noms, marques i ordre proposats segons el teu estàndard. Repassa-ho.', !many ? null : others.length ? '' : ' Tots els episodis porten les mateixes.'), map, others.length ? h('p.group-of', h('b', `${ranges(main.eps)}: ${num(main.eps.length)} episodis`), h('span.muted', 'El que triïs aquí també val per als altres, que són a sota.')) : null, main.table,
+      h('h2', 'Pistes'), h('p.muted', main.before ? 'Tal com ho vas desar.' : 'Noms, marques i ordre proposats segons el teu estàndard. Repassa-ho.', !many ? null : others.length ? '' : ' Tots els episodis porten les mateixes.'), map, others.length ? h('p.group-of', h('b', `${ranges(main.eps)}: ${num(main.eps.length)} episodis`), h('span.muted', 'El que triïs aquí també val per als altres, que són a sota.')) : null, main.table, label,
       others.map(g => h('section.group', h('p.group-of', h('b', g.eps.length === 1 ? `Només ${ranges(g.eps)}` : `${ranges(g.eps)}: ${num(g.eps.length)} episodis`)), g.diff, h('details', { open: g.tracks.some(x => x.keep && x.language === 'und') }, h('summary', 'Les seves pistes'), g.table))),
       h('div.savebar', save, just, know, hint)), Object.assign(h('span', { hidden: true }), { dirty: () => dirty, aside: weigh })];
 }

@@ -1,5 +1,6 @@
 """What a finished file will weigh: its video shrinks with the CRF, every other track is copied whole."""
 from pathlib import Path
+import re
 
 from .base import Error
 from .serie import ep_id, files, probes
@@ -14,12 +15,14 @@ def kept(config, tracks):
     return result
 
 
-def added(config, job):
-    """Bytes of each file that is muxed besides the source, None where it is not made yet."""
+def added(config, job, tracks):
+    """(bytes, exact) of each file that is muxed besides the source. One that is not made yet weighs about as the track it comes from, or None."""
+    source = {t["tid"]: t["bytes"] for t in tracks}
     for arg in config.get("mkvmerge_extra", []):
         if arg.lower().endswith((".mka", ".srt")):
             path = Path(arg.replace("{jobdir}", str(job)))
-            yield path.stat().st_size if path.is_file() else None
+            made = re.fullmatch(r"audio_(\d+)\.flac\.mka", path.name)
+            yield (path.stat().st_size, True) if path.is_file() else (source.get(int(made[1])) if made else None, False)
 
 
 def weigh(root, job, config):
@@ -39,10 +42,10 @@ def weigh(root, job, config):
             tracks = kept(settings, meta["tracks"])
             film = next(t for t in meta["tracks"] if t["type"] == "video")
             video.append(film["bytes"])
-            more = list(added(settings, folder))
-            rest += sum(t["bytes"] or 0 for t in tracks) + sum(b or 0 for b in more) + meta["attached"]
-            unknown += more.count(None) + sum(t["bytes"] is None for t in tracks if t["type"] == "audio")
-            rough = rough or any(t["rough"] or t["bytes"] is None for t in (film, *tracks))
+            more = list(added(settings, folder, meta["tracks"]))
+            rest += sum(t["bytes"] or 0 for t in tracks) + sum(b or 0 for b, _ in more) + meta["attached"]
+            unknown += sum(b is None for b, _ in more) + sum(t["bytes"] is None for t in tracks if t["type"] == "audio")
+            rough = rough or any(t["rough"] or t["bytes"] is None for t in (film, *tracks)) or not all(known for _, known in more)
         return dict(video=None if None in video else sum(video), kept=rest, unknown=unknown, rough=rough)
     except (Error, OSError, KeyError, TypeError, ValueError, IndexError, AttributeError, StopIteration):
         return None
