@@ -70,6 +70,7 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
   If no CRF of the profile reaches the target on a film, the calibration of x265 goes on down one by one, never below 18. You approve the CRF.
 - **A whole series at once.** Choose a folder of episodes and the app writes the `series.json` for you: names, one CRF measured on a
   sample episode, one crop, and the tracks. Episodes with other tracks are shown apart and get their own.
+  When the last episode is done, or one fails, it makes the crops of the finished ones by itself.
 - **Only some scenes again.** Pick the weakest scenes of a finished encode, or type a start and an end, and choose a lower CRF: only
   those are encoded, the rest is copied as it is. It comes out as a new file; the first one stays.
 - **Cut.** Take parts out of a finished encode while looking at its frames: sound, subtitles and chapters are cut too, and everything is copied
@@ -85,6 +86,11 @@ needs NumPy. Run like this, settings are in `state/`, beside the code: the insta
   picture, not compressed again; when what you see differs from the file (a browser without HEVC, HDR on a normal screen, another size), it says so.
 - **What it will weigh.** The size shown before an encode counts the tracks that are copied whole, not only the video, and each
   audio track says its own weight. A plain DTS beside a DTS-HD in the same language is pointed out; you decide.
+- **Audio from another scene.** For a film, a button in the decisions compares each audio track with the one of the original version, on the music and
+  effects they share, and says from which minute to which it sounds like another scene, how much could not be compared, and lets you hear both. It takes
+  some minutes a track, needs NumPy, does not look at small delays, and never leaves a track out by itself.
+- **DTS-HD MA to FLAC.** A box on each DTS-HD MA track, for the televisions that do not read DTS: it sounds exactly the same, and every sample is
+  checked before the encode begins. Never ticked by itself, and not offered for DTS:X, that would lose its objects.
 - **A source that was already encoded.** If x264 or x265 left its mark in the video, the app says so when you add the title. It is a
   clue, not a proof, and it blocks nothing; no mark does not mean that it is a remux.
 - **What the source lacks.** The analysis reads the whole file and says at which moments its picture or its sound jump forward, and for how long:

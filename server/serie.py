@@ -7,7 +7,7 @@ import re
 import time
 
 from .base import Error, ident, read, require, safe, write
-from .sources import CROP, PROFILES, _filename, by_hand, mux, probe, retire, source_path, uhd_hdr
+from .sources import CROP, PROFILES, _filename, by_hand, flac_name, mux, probe, retire, source_path, turned, uhd_hdr
 
 EPISODE = re.compile(r"(S\d+)E\d+", re.I)
 MARKS = (("forced", r"for[cçz]|forced"), ("hi", r"\bSDH\b|\bsord[oae]?s\b|\bdeaf\b"), ("commentary", r"comment|comenta"))
@@ -123,7 +123,8 @@ def groups(paths):
             same = [meta["tracks"][i] for _, meta in episodes]
             lines = [t["events"] for t in same if t.get("events") is not None]
             weights = [t.get("bytes") for t in same]
-            tracks.append(dict(same[0], key=key, bytes=None if None in weights else sum(weights), rough=any(t.get("rough") for t in same),
+            profiles = {t.get("profile") for t in same}
+            tracks.append(dict(same[0], key=key, profile=None if None in profiles else " / ".join(sorted(profiles)), bytes=None if None in weights else sum(weights), rough=any(t.get("rough") for t in same),
                                names=sorted({t.get("name") or "" for t in same}),
                                lines=[min(filter(None, lines), default=0), max(lines)] if lines else None,
                                empty=[ep for (ep, _), t in zip(episodes, same) if t.get("events") == 0]))
@@ -195,8 +196,8 @@ def decisions(root, job, body):
         raise Error(409, "Aquesta sèrie ja ha començat: les decisions ja no es poden canviar.")
     require(isinstance(data, dict) and isinstance(data.get("job"), dict))
     over = data.get("overrides", {})
-    if (any(data.get(key) for key in ("flac_tids", "eac3_tids", "srt_fix_tids")) or by_hand(data["job"])
-            or any(o.keys() - {"job", "layout"} or by_hand(o.get("job", {})) for o in over.values())):
+    if (any(data.get(key) for key in ("eac3_tids", "srt_fix_tids")) or by_hand(data["job"], data.get("flac_tids") or [])
+            or any(o.keys() - {"job", "layout", "flac_tids"} or by_hand({**data["job"], **o.get("job", {})}, o.get("flac_tids", data.get("flac_tids")) or []) for o in over.values())):
         raise Error(409, "Aquesta sèrie té pistes o arguments posats a mà. Canvia’ls directament al series.json.")
     profile, crop, asked = body.get("profile"), body.get("crop"), body.get("groups")
     require(profile in PROFILES and (crop is None or isinstance(crop, str) and re.fullmatch(CROP, crop)))
@@ -214,7 +215,17 @@ def decisions(root, job, body):
         old.pop("crf", None)
     # The tracks these decisions are for. They also keep two groups apart for series.py, that compares the episodes with the same overrides.
     data["layout"] = kinds[0]["layout"]
-    data["overrides"] = {ep: dict(layout=k["layout"], job=c) for k, c in zip(kinds[1:], others) for ep in k["eps"]}
+    flac = [c.pop("flac_tids") for c in (config, *others)]
+    data["flac_tids"] = flac[0]
+    before = data.pop("rename_dts", data.get("rename", []))  # the names before FLAC, to have them back
+    # One rule names every episode: it says FLAC only when it is true of all of them.
+    data["rename"] = [[a, flac_name(b)] for a, b in before] if turned(*((g["tracks"], k) for g, k in zip(asked, kinds))) else before
+    if data["rename"] != before:
+        data["rename_dts"] = before
+    # An empty list has to be written where the first group has some: what is not in an override is taken from there.
+    data["overrides"] = {ep: dict(layout=k["layout"], job=c, **{"flac_tids": f} if f or flac[0] else {}) for k, c, f in zip(kinds[1:], others, flac[1:]) for ep in k["eps"]}
+    if not flac[0]:
+        del data["flac_tids"]
     seen = picture([dict(k, width=w, height=h) for k in kinds for w, h in ((k["width"], k["height"]), k["least"])])
     data["job"] = {**old, **config, "profile": profile, "crop": crop, **{key: seen[key] for key in ("width", "height", "hdr", "dovi", "fps")}}
     data.update(expected=sum(len(k["eps"]) for k in kinds), full_vmaf=not uhd_hdr(seen))

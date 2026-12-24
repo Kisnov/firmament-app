@@ -61,7 +61,7 @@ export function retall(url, meta, list, input, onpick) {
     const shots = AT.map((_, n) => shot(n, () => shots[n + 1]?.load()));       // one after another: each one of a 4K source takes a few seconds, and the page asks for other things too
     const el = h('div.see', h('p.muted.small', `Les línies discontínues són els retalls que ha trobat l’anàlisi. La contínua groga, el triat, i el que queda fora es perd. Clica una imatge per veure-la gran.${meta.hdr ? ' La font és HDR, passada a color normal: les vores fosques s’hi poden veure diferents.' : ''}`), radios('crop'),
       h('div.glances', AT.map((_, n) => h('button.glance', { type: 'button', onclick: () => big(n) }, shots[n], h('span.sr', 'La font al voltant de '), h('span.small.muted', when(n)), loss(shots[n]), h('span.sr', '. Mira-la gran')))),
-      h('p.muted.small', 'En una escena fosca l’anàlisi pot prendre una ombra per una vora. I si la pel·lícula canvia de format a mig camí, pot no sortir en cap d’aquestes sis.'));
+      h('p.muted.small', 'En una escena fosca l’anàlisi pot prendre una ombra per una vora. I si la pel·lícula canvia de format a mig camí, pot no sortir en cap d’aquestes sis. Els recomptes miren 20 segons a partir de cada imatge i hi compten el retall més gran: si el format canvia just llavors, no quadren amb el que hi veus.'));
     drawn.add(el); draw(); shots[0].load(); return el;
   };
   return { show, draw, first: () => all('.choice input')[0] };

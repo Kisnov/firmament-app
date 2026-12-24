@@ -169,7 +169,7 @@ def probe(path):
                                bytes=int(count) if count else None, rough=False, rate=_number(s.get("bit_rate")) or (None if count else bps),
                                language=_language(p), old=p.get("language"),
                                name=p.get("track_name"), channels=p.get("audio_channels"),
-                               kbps=round(bps / 1000) if bps is not None else None,
+                               kbps=round(bps / 1000) if bps is not None else None, profile=s.get("profile") if t["type"] == "audio" else None,
                                events=int(events) if t["type"] == "subtitles" and events is not None else None,
                                **{k: p.get(key, p.get("flag_" + key)) for k, (key, _) in FLAGS.items()}))
         length = _number(info.get("format", {}).get("duration"))
@@ -260,7 +260,23 @@ def validate_mux(config, job=None):
                 _require(re.fullmatch(r"\{jobdir\}/(?:audio|subs|srt)/[\w.-]+\.(?:mka|srt)", arg))
 
 
-def mux(tracks, order, metadata):
+def options(track, tid):
+    return ["--language", f"{tid}:{track['language']}", "--track-name", f"{tid}:{track['name']}",
+            *(x for key, (_, flag) in FLAGS.items() for x in (flag, f"{tid}:{int(track[key])}"))]
+
+
+def flac_file(folder, tid):
+    """Where audio_flac.py leaves a track, as an argument of mkvmerge."""
+    return f"{folder}/audio/audio_{tid}.flac.mka"
+
+
+def exact(track):
+    """Whether FLAC keeps all that a track has. mkvmerge calls DTS:X "DTS-HD Master Audio" too: only ffprobe tells it, and its objects would be lost."""
+    return track.get("profile") == "DTS-HD MA"
+
+
+def mux(tracks, order, metadata, job=None):
+    """The arguments of these decisions. The tracks that go to FLAC are files of their own, in the folder of the `job`, or of each episode."""
     _require(isinstance(tracks, list) and isinstance(order, list))
     types = {t["tid"]: t["type"] for t in metadata["tracks"]}
     kept = {}
@@ -278,10 +294,15 @@ def mux(tracks, order, metadata):
     _require(video not in seen or video in kept)
     _require(all(type(i) is int for i in order) and len(order) == len(set(order)))
     _require(set(order) - {video} == set(kept) - {video})
-    args = ["--no-video"]
+    source = {t["tid"]: t for t in metadata["tracks"]}
+    _require(all(type(t.get("flac", False)) is bool for t in kept.values()))
+    flac = [i for i in order if kept.get(i, {}).get("flac")]
+    if not all(exact(source[i]) for i in flac):
+        raise Error(422, "Només es pot passar a FLAC una pista DTS-HD MA sense DTS:X.")
+    args, extra = ["--no-video"], []
     for kind, option, drop in (("audio", "--audio-tracks", "--no-audio"),
                                ("subtitles", "--subtitle-tracks", "--no-subtitles")):
-        ids = [str(i) for i in order if types[i] == kind]
+        ids = [str(i) for i in order if types[i] == kind and i not in flac]
         args.extend([option, ",".join(ids)] if ids else [drop])
     config = {"mkvmerge_source_args": args}
     for tid, track in kept.items():
@@ -291,14 +312,18 @@ def mux(tracks, order, metadata):
             config["video_language"] = language
             continue
         _require(isinstance(track.get("name"), str))
-        args.extend(["--language", f"{tid}:{language}", "--track-name", f"{tid}:{track['name']}"])
-        for key, (_, flag) in FLAGS.items():
-            _require(type(track.get(key)) is bool)
-            args.extend([flag, f"{tid}:{int(track[key])}"])
+        _require(all(type(track.get(key)) is bool for key in FLAGS))
+        if tid not in flac:
+            args.extend(options(track, tid))
+    folder = job.as_posix() if job else "{jobdir}"
+    for tid in flac:
+        extra += [*options(kept[tid], 0), flac_file(folder, tid)]
     # encode.py adds the encoded video as file 0, the source as file 1.
     sequence = order if video in order else [video, *order]
-    config["mkvmerge_extra"] = ["--track-order", ",".join("0:0" if i == video else f"1:{i}" for i in sequence)]
-    validate_mux(config)
+    place = {video: "0:0", **{tid: f"{n}:0" for n, tid in enumerate(flac, 2)}}
+    config["mkvmerge_extra"] = [*extra, "--track-order", ",".join(place.get(i, f"1:{i}") for i in sequence)]
+    config["flac_tids"] = flac
+    validate_mux(config, job)
     return config
 
 
@@ -315,13 +340,31 @@ def retire(job):
             raise Error(409, "No s’han pogut apartar les mostres anteriors. Tanca el programa que les tingui obertes.") from None
 
 
-def by_hand(config):
-    """Whether it has arguments that mux() does not write: the form cannot read them back, and would lose them."""
+def turned(*groups):
+    """Whether no DTS-HD MA is left as it was in any of these (tracks, metadata): then the name of the finished file has to say FLAC."""
+    kept = [t for tracks, metadata in groups for t in tracks if t["keep"]
+            and "DTS-HD Master" in next(m.get("codec") or "" for m in metadata["tracks"] if m["tid"] == t["tid"])]
+    return bool(kept) and all(t.get("flac") for t in kept)
+
+
+def flac_name(name):
+    return re.sub(r"\bDTS-HD[ .]?MA\b", "FLAC", name)
+
+
+def by_hand(config, tids=(), job=None):
+    """Whether it has arguments that mux() does not write: the form cannot read them back, and would lose them. `tids` = flac_tids."""
     args, extra = config.get("mkvmerge_source_args", ["--no-video"]), config.get("mkvmerge_extra", [])
     own = {"--no-video", "--no-audio", "--no-subtitles", "--audio-tracks", "--subtitle-tracks", "--language",
            "--track-name", *(flag for _, flag in FLAGS.values())}
-    return (any(a.startswith("-") and a not in own for a in args) or bool(extra) and (len(extra) != 2 or extra[0] != "--track-order")
-            or args != ["--no-video"] and not extra)
+    folder, files, it = job.as_posix() if job else "{jobdir}", [], iter(extra[:-2])
+    for arg in it:  # besides the order there are only the files of the tracks that go to FLAC, each one after its options
+        if arg.startswith("--"):
+            if arg not in own or not next(it, "").startswith("0:"):
+                return True
+        else:
+            files.append(arg)
+    return (any(a.startswith("-") and a not in own for a in args) or bool(extra) and extra[-2:-1] != ["--track-order"]
+            or sorted(files) != sorted(flac_file(folder, tid) for tid in tids) or args != ["--no-video"] and not extra)
 
 
 def decisions(root, job, body):
@@ -330,7 +373,7 @@ def decisions(root, job, body):
     if (job / "encode_state.json").exists():
         raise Error(409, "Aquest títol ja està encodat: les decisions ja no es poden canviar.")
     _require(isinstance(config, dict) and isinstance(config.get("source"), str))
-    if by_hand(config):
+    if by_hand(config, config.get("flac_tids") or [], job):
         raise Error(409, "Aquest títol té pistes o arguments posats a mà. Canvia’ls directament al job.json.")
     profile, crop = body.get("profile"), body.get("crop")
     _require(profile in PROFILES and (crop is None or isinstance(crop, str) and re.fullmatch(CROP, crop)))
@@ -341,7 +384,19 @@ def decisions(root, job, body):
         width, height, left, top = map(int, crop.split(":"))
         _require(metadata["width"] and metadata["height"]
                  and left + width <= metadata["width"] and top + height <= metadata["height"])
-    config.update(mux(body.get("tracks"), body.get("order"), metadata))
+    config.update(mux(body.get("tracks"), body.get("order"), metadata, job))
+    if not config["flac_tids"]:
+        del config["flac_tids"]
+    if isinstance(config.get("output"), str):
+        output = Path(config["output"])
+        before = config.pop("output_dts", output.name)  # its name before FLAC, to have it back
+        name = flac_name(before) if turned((body["tracks"], metadata)) else before
+        if name != before:
+            config["output_dts"] = before
+        if name != output.name:
+            if output.with_name(name).exists():
+                raise Error(409, f"A sortida ja hi ha «{name}», que és com s’hauria de dir el fitxer final.")
+            config["output"] = output.with_name(name).as_posix()
     if (config.get("profile"), config.get("crop") or None) != (profile, crop or None):
         retire(job)
         config.pop("crf", None)

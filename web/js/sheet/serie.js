@@ -1,7 +1,7 @@
 // A whole series: the form that makes its title, and how one set of decisions covers episodes that are not all alike.
 import { h, num, size, span, state, notice, words } from '../ui.js';
 import { get, post, run, id } from '../api.js';
-import { readable, renamed, signed, tally, marked, fps } from './nou.js';
+import { readable, renamed, signed, tally, marked, fps, exact, recoded } from './nou.js';
 
 const E = encodeURIComponent, S = /^S(\d+)E(\d+)$/, some = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
 /** [S01E01, S01E02, S01E03, S01E05] as «E01 a E03 i E05». */
@@ -130,14 +130,14 @@ export function surveyed(text) {
 export const shared = tracks => tracks.map(t => ({ ...t, was: t.names.length > 1 ? `el nom canvia segons l’episodi (${t.names.slice(0, 3).map(n => n || 'sense nom').join(', ')}${t.names.length > 3 ? '…' : ''})` : t.name || null, words: t.names.join(' '),
   why: t.lines && t.lines[1] > 60 && t.lines[1] > t.lines[0] * 4 ? `Entre ${num(t.lines[0])} i ${num(t.lines[1])} línies segons l’episodi. Potser no és la mateixa mena de subtítol a tots.` : null }));
 
-const COPY = ['keep', 'name', 'language', 'default', 'forced', 'hi', 'commentary', 'original'], like = (a, b) => COPY.every(k => (a[k] || false) === (b[k] || false));
+const COPY = ['keep', 'name', 'language', 'default', 'forced', 'hi', 'commentary', 'original', 'flac'], like = (a, b) => COPY.every(k => (a[k] || false) === (b[k] || false));
 /** The other groups do as the first one, except where the person said otherwise there. */
 export function follower(main, other, before) {
   const own = new Set(before ? other.filter(o => { const m = main.find(x => x.key === o.key); return m && !like(m, o); }).map(o => o.key) : []);
   return {
     touch: t => own.add(t ? t.key : 'order'),
     follow() {
-      for (const o of other) { const m = !own.has(o.key) && main.find(x => x.key === o.key); if (m) for (const k of [...COPY, 'why']) o[k] = m[k]; }
+      for (const o of other) { const m = !own.has(o.key) && main.find(x => x.key === o.key); if (!m) continue; for (const k of [...COPY, 'why']) o[k] = m[k]; if (o.flac && !exact(o)) { o.flac = false; o.name = recoded(o.name, false); } }
       if (!own.has('order')) { const at = new Map(main.map((m, i) => [m.key, i])), place = new Map(other.map((o, i) => [o, at.get(o.key) ?? i - .5])); other.sort((a, b) => (a.type === 'subtitles') - (b.type === 'subtitles') || place.get(a) - place.get(b)); }
       for (const kind of ['audio', 'subtitles']) { const on = other.filter(o => o.type === kind && o.keep && o.default), one = on.find(o => own.has(o.key)) ?? on.find(o => main.some(m => m.key === o.key)) ?? on[0]; for (const o of on) o.default = o === one; }
       const audio = other.filter(o => o.type === 'audio' && o.keep); if (audio.length && !audio.some(o => o.default)) (audio.find(o => !o.commentary) ?? audio[0]).default = true;

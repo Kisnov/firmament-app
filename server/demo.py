@@ -113,6 +113,13 @@ def build(root, audio=False):
     crops(cal, "crops_samples_crf19", 12)
     failed = jobs / "El pont invisible"
     film(failed)
+    write(failed / "samples/scenes.json", dict(read(cal / "samples/scenes.json"), source=failed.name + ".mkv"))
+    write(failed / "samples/calibrate_results.json", rows)
+    crops(failed, "crops_samples_crf19", 12)
+    write(failed / "encode.log", b"[12:10:02] Source film: 24 fps, first frame 0s, 6 chunks x 21600 frames\n"
+                                 b"[14:02:44] Chunk 3/6: frames 43200-64799\n[15:20:01] ERROR: ffmpeg failed on chunk 2\n")
+    for name in ("chunk_000.mkv", "chunk_001.mkv"):
+        write(failed / "chunks" / name, b"")
     write(failed / "auto.log", b"[15:20:01] ERROR: encode failed, stopping\n")
     cut = jobs / "La vall dels ecos"
     film(cut)

@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from server import sources
 from server.base import Error, ident, read, write
+from server.check import wanted
 from tests.support import temporary
 
 
@@ -58,6 +59,52 @@ class SourcesTest(unittest.TestCase):
             with self.assertRaises(Error):
                 sources.decisions(self.root, self.job, dict(self.body, order=order))
         self.assertEqual(read(self.job / "job.json"), data)
+
+    @patch("server.sources.probe")
+    def test_a_track_that_goes_to_flac(self, probe):
+        def made(tid, profile):
+            return dict(tid=tid, type="audio", codec="DTS-HD Master Audio", profile=profile)
+        probe.return_value = dict(self.metadata, tracks=[dict(tid=0, type="video"), made(1, "DTS-HD MA"), made(2, "DTS-HD MA + DTS:X"), made(3, "DTS-HD MA")])
+        movie = self.movie.with_name("Escena [DTS-HD MA 5.1].mkv")
+        self.movie.rename(movie)
+        sources.create(self.root, dict(self.new, sourceId=ident(movie), output="Escena [DTS-HD MA 5.1][x265].mkv"))
+        file, audio = self.job / "job.json", self.body["tracks"][0]
+        config = lambda: read(file)
+
+        def decide(order, *flac):
+            sources.decisions(self.root, self.job, dict(self.body, order=order, tracks=[dict(audio, tid=i, keep=i in order, flac=i in flac) for i in (1, 2, 3)]))
+
+        decide([3, 2, 1], 1, 3)
+        data, folder = config(), self.job.as_posix()
+        self.assertEqual(data["flac_tids"], [3, 1])
+        self.assertEqual(data["mkvmerge_source_args"][:4], ["--no-video", "--audio-tracks", "2", "--no-subtitles"])
+        self.assertEqual([a for a in data["mkvmerge_extra"] if a.endswith(".mka")], [f"{folder}/audio/audio_3.flac.mka", f"{folder}/audio/audio_1.flac.mka"])
+        self.assertEqual(data["mkvmerge_extra"][-2:], ["--track-order", "0:0,2:0,1:2,3:0"])
+        self.assertIn("[DTS-HD MA 5.1]", data["output"])  # there is one left
+        sources.validate_mux(data, self.job)
+        self.assertEqual([(w["source"], w["options"]["--language"]) for w in wanted(data, [dict(id=i, type="audio" if i else "video") for i in range(4)])[0][1:]],
+                         [(3, "ca"), (2, "ca"), (1, "ca")])
+        decide([1], 1)
+        self.assertEqual(config()["mkvmerge_source_args"][:3], ["--no-video", "--no-audio", "--no-subtitles"])
+        self.assertTrue(config()["output"].endswith("/Escena [FLAC 5.1][x265].mkv"))
+        decide([1])  # the form can still be used, and takes it back
+        self.assertNotIn("flac_tids", config())
+        self.assertTrue(config()["output"].endswith("/Escena [DTS-HD MA 5.1][x265].mkv"))
+        self.assertNotIn("output_dts", config())
+        write(file, dict(config(), output=config()["output"].replace("DTS-HD MA 5.1", "DTS-HD.MA 5.1][FLAC 2.0")))
+        decide([1], 1)
+        decide([1])  # as it was, also what said FLAC by itself
+        self.assertTrue(config()["output"].endswith("/Escena [DTS-HD.MA 5.1][FLAC 2.0][x265].mkv"))
+        write(file, dict(config(), output=config()["output"].replace("DTS-HD.MA 5.1][FLAC 2.0", "DTS-HD MA 5.1")))
+        with self.assertRaises(Error):
+            decide([2], 2)  # DTS:X would lose its objects
+        (self.root / "sortida" / "Escena [FLAC 5.1][x265].mkv").touch()
+        with self.assertRaises(Error):
+            decide([1], 1)
+        decide([1, 3], 1)
+        for change in (dict(flac_tids=[1, 3]), dict(flac_tids=[]), dict(mkvmerge_extra=["--sync", "0:20", *config()["mkvmerge_extra"]])):
+            with self.subTest(change):
+                self.assertTrue(sources.by_hand({**config(), **change}, change.get("flac_tids", [1]), self.job))
 
     @patch("server.sources.probe")
     def test_crf_survives_a_track_change_only(self, probe):

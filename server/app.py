@@ -10,7 +10,7 @@ import threading
 import time
 import traceback
 
-from . import clean, look, pictures, play, release, scenes, serie, sources, subs, weight
+from . import clean, look, pictures, play, release, scenes, serie, sound, sources, subs, weight
 from .base import Error, digest, ident, read, require, restore, safe, write
 from .describe import Describe
 from .nas import Nas
@@ -236,6 +236,10 @@ class App:
                 return scenes.film(self.root, self.job(key), query.get("ep", [None])[0])
             case ["titles", key, "look"]:
                 return look.look(self.root, self.job(key), number(query, "n", 0))
+            case ["titles", key, "elsewhere"]:
+                return sound.so_far(self.job(key)) if query.get("now") else sound.about(self.root, self.job(key))
+            case ["titles", key, "sound"]:
+                return sound.piece(self.root, self.job(key), number(query, "tid", -1), number(query, "ms", 0) / 1000)
             case ["titles", key, "frame"]:
                 return scenes.frame(self.root, self.job(key), query.get("ep", [None])[0], number(query, "n", 0))
             case ["titles", key, "play", *rest]:
@@ -286,7 +290,7 @@ class App:
                                 return serie.create(self.root, body, self.nas.coming)
                             self.until = 0
                             job = self.job(route[1])
-                            self.runs.busy(job)
+                            self.runs.busy(job, beside=("elsewhere",))  # it only reads the source
                             kind, file = (serie, "series.json") if (job / "series.json").exists() else (sources, "job.json")
                             if digest(safe(job, job / file)) != body.get("rev"):
                                 raise Error(409, "La configuració ha canviat. Actualitza les dades.")
@@ -354,7 +358,7 @@ class App:
                     case ["runs", key, "stop"]:
                         with self.queue.lock:
                             result = self.runs.post(None, "stop", body, key)
-                            if result["tool"] not in ("analyze", "survey", "crops", "moments") or any(i["runId"] == key for i in self.queue.data["items"]):
+                            if result["tool"] not in ("analyze", "survey", "elsewhere", "crops", "moments") or any(i["runId"] == key for i in self.queue.data["items"]):
                                 self.queue.stopped()  # the light ones run beside the queue
                             return result
                 raise Error(404, "Acció desconeguda.")

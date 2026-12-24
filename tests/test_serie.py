@@ -151,6 +151,38 @@ class SerieTests(unittest.TestCase):
         with self.assertRaises(Error):
             self.decide()
 
+    def test_a_track_that_goes_to_flac(self):
+        dts = dict(codec="DTS-HD Master Audio", profile="DTS-HD MA")
+        for ep in ("S01E01", "S01E02", "S01E10"):
+            self.add(ep, media(track(1, "audio", "ja", **dts), track(2, "audio", "ca")), SHOW.replace("[x264]", "[DTS-HD MA 5.1]"))
+            (self.folder / SHOW.format(ep, ep)).unlink()
+        tail = "[Remux-1080p][DTS-HD MA 5.1]-ABC"
+        first = self.folder / SHOW.replace("[x264]", "[DTS-HD MA 5.1]").format("S01E01", "S01E01")
+        serie.create(self.root, dict(self.new, sourceId=ident(first), sample=first.name, rename=[[tail, tail.replace("ABC", "GRUP")]]))
+        kinds = serie.episodes(self.root, self.job)["groups"]
+
+        def decide(on):
+            groups = [answer(kinds[0], [1, 2]), answer(kinds[1], [1])]
+            groups[0]["tracks"][0]["flac"] = on
+            serie.decisions(self.root, self.job, dict(profile="film", crop=None, groups=groups))
+            return self.config()
+
+        data = decide(True)
+        self.assertEqual((data["flac_tids"], data["overrides"]["S01E03"]["flac_tids"]), ([1], []))  # the other group has none
+        self.assertIn("{jobdir}/audio/audio_1.flac.mka", data["job"]["mkvmerge_extra"])
+        self.assertNotIn("flac_tids", data["job"])
+        self.assertEqual(data["rename"], [[tail, "[Remux-1080p][FLAC 5.1]-GRUP"]])
+        data = decide(False)
+        self.assertNotIn("flac_tids", str(data))
+        self.assertEqual(data["rename"], [[tail, tail.replace("ABC", "GRUP")]])
+        self.add("S01E03", media(track(1, "audio", "ja", **dts), track(2, "subtitles", "ca")))
+        serie.known.cache_clear()
+        self.assertEqual(decide(True)["rename"], [[tail, tail.replace("ABC", "GRUP")]])  # the other group keeps its DTS, and one rule names them all
+        self.files[first.name] = media(track(1, "audio", "ja", **dict(dts, profile="DTS-HD MA + DTS:X")), track(2, "audio", "ca"))
+        serie.known.cache_clear()
+        with self.assertRaises(Error):  # one episode of the group has DTS:X
+            decide(True)
+
     def test_two_small_groups_are_not_taken_for_one(self):
         self.add("S01E04", media(track(1, "audio", "ja"), track(2, "subtitles", "ca", codec="SubStationAlpha")))
         serie.create(self.root, self.new)
