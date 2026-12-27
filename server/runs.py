@@ -12,13 +12,13 @@ import uuid
 
 from tools import programs
 
-from . import elsewhere, scenes, serie, sound
+from . import elsewhere, pair, scenes, serie, sound
 from .base import Busy, Error, digest, hdr4k, read, require, restore, safe, toolbox, write
 from .system import in_job, launch, lock, process, unlock
 from .sources import probe, uhd_hdr, validate_mux
 
 WORKSHOPS = dict(audio="audio_sync", tracks="tracks")  # those with a worker of their own, and the folder where it says how it goes
-OURS = dict(series="season", auto="lossless", **{name: name for name in ("chain", "elsewhere", "episodes", "moments", "patch", "survey", "trim")})  # tools whose script is here, not in the toolbox
+OURS = dict(series="season", auto="lossless", **{name: name for name in ("chain", "elsewhere", "episodes", "moments", "pair", "patch", "survey", "trim")})  # tools whose script is here, not in the toolbox
 FIXED = 3  # samples of calibrate.py when it does not choose them itself (no scenes.json)
 
 
@@ -221,8 +221,8 @@ class Runs:
         """Hashes of the rankings where the person saw loss."""
         return set(self.answers().get(str(job), {}).get("rejected", []))
 
-    def judge(self, job, value, seen=None):
-        """Keeps the latest answer on a ranking: seen(record) writes a yes, None is a no."""
+    def judge(self, job, value, seen=None, crf=None):
+        """Keeps the latest answer on a ranking: seen(record) writes a yes, None is a no, to `crf` too if it is of its samples."""
         items = self.answers()
         mine = items.setdefault(str(job), {})
         mine["rejected"] = [h for h in mine.get("rejected", []) if h != value] + ([] if seen else [value])
@@ -231,7 +231,7 @@ class Runs:
         else:
             mine["episodes"] = {k: h for k, h in mine.get("episodes", {}).items() if h != value}
             for key in ("final", "samples"):
-                if mine.get(key, {}).get("hash") == value:
+                if mine.get(key, {}).get("hash") == value or key == "samples" and crf is not None and mine.get(key, {}).get("crf") == crf:
                     del mine[key]
         write(self.approvals, items)
 
@@ -254,7 +254,8 @@ class Runs:
         value = body.get("crf")
         filename = f"crops_samples_crf{crf(value)}.txt"
         for folder in [job, *job.glob("calib*")]:
-            for name in (filename, "crops.txt"):
+            pairs = [p.name for p in pair.rankings(folder, value)]
+            for name in (filename, *pairs, "crops.txt"):
                 ranking = safe(job, folder / "crops" / name)
                 if not ranking.is_file() or digest(ranking) != body.get("rankingHash"):
                     continue
@@ -267,7 +268,8 @@ class Runs:
                             for line in lines), "No hi ha crops per revisar.", 409)
                 final = name == "crops.txt"
                 if no:
-                    self.judge(job, body["rankingHash"])
+                    require(name not in pairs, "Una comparació de dos CRF no es rebutja: mira els crops del CRF.")
+                    self.judge(job, body["rankingHash"], crf=None if final else value)
                     return {"crf": value}
                 require(final or self.measured(folder, cfg, value),
                         "Falten mostres per mesurar amb aquest perfil i CRF. Torna a calibrar.", 409)
@@ -277,19 +279,26 @@ class Runs:
                     cfg["crf"] = value
                     write(path, data)
                 record = dict(crf=value, config=digest(path), hash=body["rankingHash"], path=str(ranking.relative_to(job)))
-                self.judge(job, record["hash"], lambda mine: mine.update({"final" if final else "samples": record}))
+                own = safe(folder, folder / "crops" / filename)
+                took = digest(own) if name in pairs and own.is_file() else None  # an earlier no to the same CRF
+
+                def yes(mine):
+                    mine.update({"final" if final else "samples": record})
+                    mine["rejected"] = [h for h in mine["rejected"] if h != took]
+
+                self.judge(job, record["hash"], yes)
                 return {"crf": value}
         raise Error(409, "Els crops han canviat des que els vas obrir. Torna’ls a mirar.")
 
     def command(self, job, action, options):
         require(isinstance(options, dict) and action in ("analyze", "elsewhere", "calibrate", "crops", "verify", "encode", "series", "patch", "trim"))
-        keys = {"elsewhere": {"ref", "tids"}, "calibrate": {"crfs"}, "crops": {"crf", "ep", "missing", "frames"}}
+        keys = {"elsewhere": {"ref", "tids"}, "calibrate": {"crfs"}, "crops": {"crf", "crfs", "ep", "missing", "frames"}}
         require(options.keys() <= keys.get(action, set()))
         check_tree(job)
         path, data, cfg = config(job)
         jd = str(job)
         made = next((key for key in ("patch", "trim") if cfg.get(key)), None)  # from another encode
-        require(action == made if action in ("patch", "trim") else not made or made == "patch" and action in ("verify", "crops") and "crf" not in options,
+        require(action == made if action in ("patch", "trim") else not made or made == "patch" and action in ("verify", "crops") and not {"crf", "crfs"} & options.keys(),
                 "Aquest títol surt d’un altre encode: això no s’hi pot fer.", 409)
         if action == made:
             return scenes.command(self.root, job, cfg, made)
@@ -317,7 +326,7 @@ class Runs:
             return "series", [jd]
         series = path.name == "series.json"
         if series:
-            require(action in ("analyze", "calibrate", "crops") and (action != "crops" or "crf" in options))
+            require(action in ("analyze", "calibrate", "crops") and (action != "crops" or "crf" in options or "crfs" in options))
             source = serie.sample(self.root, job, data)
         else:
             source = safe(self.root / "entrada", Path(cfg["source"]))
@@ -340,6 +349,13 @@ class Runs:
                 require(isinstance(values, list) and 0 < len(values) <= 32)
                 args += ["--av1-crf" if profile.startswith("av1") else "--crf", *map(crf, values)]
             return "calibrate", args
+        if "crfs" in options:  # two of them, on the same pictures
+            values = options["crfs"]
+            require(options.keys() == {"crfs"} and isinstance(values, list) and len(values) == 2 and crf(values[0]) != crf(values[1]))
+            values = sorted(values)
+            require(len(pair.files(job, profile, values)) == len(list((job / "samples").glob("src_*.mkv"))) > 0,
+                    "Falten mostres d’algun d’aquests dos CRF. Torna a calibrar.", 409)
+            return "pair", [jd, *map(crf, values), "--profile", profile, *crop]
         if series:
             return "crops", [jd, "--samples", crf(options["crf"]), "--profile", profile, *crop]
         if frames:

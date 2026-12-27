@@ -12,16 +12,17 @@ from .base import read, write
 from .sky import metrics
 
 
-def chart(seed):
+def chart(seed, steps=None):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag+data))
 
-    # Grayscale source, quantized copy and amplified difference.
+    # Grayscale source, quantized copy and amplified difference; or two copies, in steps of these.
     rows = bytearray()
     for y in range(240):
         line = bytes(int(112 + 80*math.sin(x/35+seed)*math.cos(y/45)
                          + 20*math.sin(x*x/500+y/8)) for x in range(320))
-        rows.extend(b"\0" + line + bytes(x & 248 for x in line) + bytes((x % 8)*28 for x in line))
+        rows.extend(b"\0" + line + (b"".join(bytes(x - x % s for x in line) for s in steps) if steps
+                                    else bytes(x & 248 for x in line) + bytes((x % 8)*28 for x in line)))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 960, 240, 8, 0, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
@@ -32,6 +33,17 @@ def crops(job, rank="crops", count=20):
         name = f"{rank}_{i+1:02}_{i*4+.5:05.1f}min_x12_y32.png"
         write(job / "crops" / name, chart(i))
         rows.append(f"{12-i*.4:.2f} {'dark' if i%4 == 0 else 'normal'} {name}")
+    write(job / "crops" / f"{rank}.txt", "\n".join(rows).encode())
+
+
+def pair(job, first, second):
+    """The same pictures with two CRFs: the second one keeps fewer levels of grey."""
+    rank = f"crops_pair_crf{first}_crf{second}"
+    rows = ["Worst windows of both CRFs"]
+    for i in range(12):
+        name = f"{rank[6:]}_{(4, 27, 58)[i % 3]*60}_{i // 3 + 1}a_x12_y32.png"
+        write(job / "crops" / name, chart(i, (4, 24)))
+        rows.append(f"{12-i*.4:.2f} {'dark' if i%4 == 0 else 'normal'} {8-i*.3:.2f} {12-i*.4:.2f} {name}")
     write(job / "crops" / f"{rank}.txt", "\n".join(rows).encode())
 
 
@@ -111,6 +123,7 @@ def build(root, audio=False):
                              ssimu2=None, ssimu2_p5=None))
     write(cal / "samples/calibrate_results.json", rows)
     crops(cal, "crops_samples_crf19", 12)
+    pair(cal, 19, 20)
     failed = jobs / "El pont invisible"
     film(failed)
     write(failed / "samples/scenes.json", dict(read(cal / "samples/scenes.json"), source=failed.name + ".mkv"))
@@ -130,6 +143,9 @@ def build(root, audio=False):
     write(cut / "chunks/progress.txt", b"frame=9120\nfps=8.9\nprogress=continue\n")
     for path in (cut / "encode.log", cut / "chunks/progress.txt"):
         os.utime(path, (time.time() - 3 * 86400,) * 2)
+    log = b"[10:00:00] Source film: 24 fps, first frame 0s, 6 chunks x 21600 frames\n[10:00:01] Chunk 4/6: frames 64800-86399\nframe= 9120 fps=8.9\r[hevc @ 0000] CABAC_MAX_BIN : 7\n"
+    write(cut / "lab_runs/a.log", log)
+    write(cut / "lab_runs/a.json", dict(id="a", tool="encode", log="lab_runs/a.log", start=time.time() - 4 * 86400, code=None, stopped=True))
     if audio:
         # A simulated live encode would block the workshop's first run.
         audio_files(root / "entrada")

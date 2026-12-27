@@ -6,6 +6,7 @@ import statistics
 import time
 from pathlib import Path
 
+from . import complaints, pair
 from .base import Error, digest, glance, hdr4k, ident, read, safe
 from .runs import WORKSHOPS, series_locked
 from .scenes import about
@@ -18,7 +19,7 @@ LEAD = 8  # packets at the start of a source that may decode to no frame (an ope
 SAMPLE = 60  # seconds that calibrate.py encodes at each point
 
 NAMES = dict(analyze="l’anàlisi", survey="l’anàlisi", elsewhere="la comparació de les pistes d’àudio", calibrate="el calibratge", auto="el flux automàtic", chain="el flux d’encode", encode="l’encode",
-             verify="la verificació", crops="els crops", episodes="els crops dels episodis", moments="els crops dels moments", series="la sèrie",
+             verify="la verificació", crops="els crops", episodes="els crops dels episodis", moments="els crops dels moments", pair="la comparació dels dos CRF", series="la sèrie",
              patch="el retoc", trim="el tall")
 
 
@@ -28,7 +29,7 @@ def has_failed(tool):
 
 
 STEP = dict(analyze="source", survey="source", elsewhere="decisions", calibrate="calibrate", encode="encode", patch="encode", trim="encode", verify="verify",
-            crops="crops", episodes="crops", moments="crops")  # the step of a title that each tool does
+            crops="crops", episodes="crops", moments="crops", pair="crf")  # the step of a title that each tool does
 
 RETRY = dict(decisions="La font no s’ha tocat. Torna-la a provar des de les decisions. No cal per continuar.",
              source="La font no s’ha tocat. Torna-la a analitzar, o passa a les decisions.",
@@ -264,7 +265,7 @@ def progress(job):
 
 def tried(job, crf):
     """Whether the samples of this CRF were compared with the source: what a person looks at before a yes."""
-    return crf is not None and any((folder / f"crops/crops_samples_crf{crf:g}.txt").is_file() for folder in (job, *job.glob("calib*")))
+    return crf is not None and any((folder / f"crops/crops_samples_crf{crf:g}.txt").is_file() or pair.rankings(folder, crf) for folder in (job, *job.glob("calib*")))
 
 
 def remaining(p):
@@ -337,7 +338,7 @@ def natural(name):
 class Reader:
     def __init__(self, root, runs, sky):
         self.root, self.runs, self.sky = root, runs, sky
-        self.logs, self.files, self.known = {}, {}, {}
+        self.logs, self.files, self.known, self.heard = {}, {}, {}, {}
 
     def snapshot(self):
         with glance():
@@ -384,8 +385,23 @@ class Reader:
         elif step == "verify" and wrong:
             more["help"] = "El vídeo no quadra amb la font, i tornar-lo a verificar donarà el mateix. Mira’n el registre."
         elif step:
-            more["help"] = RETRY.get(step, "Torna a fer els crops de les mostres.")
+            more["help"] = RETRY.get(step, "Torna a fer la comparació." if tool == "pair" else "Torna a fer els crops de les mostres.")
         self.alert(job, text or f"{has_failed(tool)}.{'' if step else ' Mira’n el registre.'}", log, "bad", **more)
+
+    def complaints(self, job, records):
+        """FFmpeg found the source damaged while it was encoded. Nothing is said when it did not: it does not see everything."""
+        logs, paths = [], []
+        for r in reversed(records):  # the oldest first: a chunk that is encoded again leaves behind what was said of it
+            if r["tool"] in ("encode", "auto", "chain", "series") and r.get("log"):
+                log = safe(job, job / r["log"])
+                try:
+                    logs.append(self.heard.setdefault(log, complaints.Log()).update(log))
+                    paths.append(log)
+                except OSError:
+                    continue
+        if spots := complaints.spots(logs):
+            self.alert(job, complaints.text(spots), paths[spots[0][2]], spots=[dict(ep=ep, t=int(at)) for ep, at, _ in spots],
+                       help="Quan l’encode estigui fet, mira aquell moment i compara’l amb la font. FFmpeg no ho nota tot: pot haver-hi altres trossos malmesos.")
 
     def unchanged(self, path, make, *beside):
         """make(), again only when one of these files has changed. What was written just now may change again with the same date."""
@@ -489,6 +505,7 @@ class Reader:
                            help="La font no s’ha tocat. Torna-ho a provar, o desmarca el FLAC a les decisions i la pista es copiarà tal com és.")
             elif r["tool"] != "series" or not re.search(r": STOP,.*$", tail(safe(job, job / "series.log"))):  # the series says it better
                 self.failure(job, r["tool"], log)
+        self.complaints(job, records)
         t.update(patch=about(data, self.root), trim=about(data, self.root, "trim"))
         if series:
             self.series(job, cfg, t, run, records)
@@ -734,23 +751,24 @@ class Reader:
     def read_crops(self, ranking):
         items = []
         for line in tail(ranking).splitlines():
-            match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s+(\S+)\s+([^/\\:\s]+\.png)\s*", line)
+            match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s+(\S+)\s+(?:(\d+\.\d+)\s+(\d+\.\d+)\s+)?([^/\\:\s]+\.png)\s*", line)
             if not match:
                 continue
-            m, level, name = match.groups()
+            m, level, first, second, name = match.groups()
             try:
                 file = safe(ranking.parent, ranking.parent / name)
             except Error:
                 continue
             if file.is_file():
                 # Sample crops record a local time, but the ID is the source second.
-                sample = re.match(r"cal_crf[\d.]+_(\d+)_", name)
+                sample = re.match(r"(?:cal|pair_crf[\d.]+)_crf[\d.]+_(\d+)_", name)
                 stamp = re.search(r"(\d+(?:\.\d+)?)min", name)
                 minute = float(stamp[1]) if stamp else None
                 if sample:
                     minute = int(sample[1]) // 60
                 frame = re.match(r"f(\d+)_", name)
-                items.append(dict(m=float(m), level=level, url=self.url(file), minute=minute, frame=int(frame[1]) if frame else None))
+                items.append(dict(m=float(m), level=level, url=self.url(file), minute=minute, frame=int(frame[1]) if frame else None,
+                                  **(dict(each=[float(first), float(second)]) if first else {})))  # of a comparison of two CRFs
         return items
 
     def detail(self, job):

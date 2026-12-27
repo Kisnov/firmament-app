@@ -3,7 +3,7 @@ import { halted } from '../avis.js';
 import { h, num, pct, span, ask, notice } from '../ui.js';
 import { post, id } from '../api.js';
 
-const TOOL = { encode: 'Encode', verify: 'Verificació', calibrate: 'Calibratge', crops: 'Crops', analyze: 'Anàlisi', survey: 'Anàlisi', elsewhere: 'Comparació dels àudios', series: 'Sèrie', auto: 'Flux automàtic', FLAC: 'Àudio a FLAC', audio_flac: 'Àudio a FLAC', chain: 'Encode i verificació', rehearse: 'Assaig de Dolby Vision', episodes: 'Crops dels episodis', audio: 'Àudio', tracks: 'Pistes', patch: 'Retoc', trim: 'Tall', moments: 'Crops' };
+const TOOL = { encode: 'Encode', verify: 'Verificació', calibrate: 'Calibratge', crops: 'Crops', analyze: 'Anàlisi', survey: 'Anàlisi', elsewhere: 'Comparació dels àudios', series: 'Sèrie', auto: 'Flux automàtic', FLAC: 'Àudio a FLAC', audio_flac: 'Àudio a FLAC', chain: 'Encode i verificació', rehearse: 'Assaig de Dolby Vision', episodes: 'Crops dels episodis', audio: 'Àudio', tracks: 'Pistes', patch: 'Retoc', trim: 'Tall', moments: 'Crops', pair: 'Comparació de dos CRF' };
 /** fps heard since the page opened, per run: enough to see a slowdown. */
 const heard = new Map();
 function pulse(a) {

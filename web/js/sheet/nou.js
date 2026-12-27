@@ -45,7 +45,7 @@ const rank = t => { const i = ['cat', 'spa'].indexOf(lang(t.language)); return i
 export const order = (a, b) => (a.type === 'audio' ? a.commentary - b.commentary : kind(a) - kind(b)) || rank(a) - rank(b);
 /** Tracks with a proposed name, flags, order and, when one is dropped, the reason. */
 export function propose(tracks) {
-  const out = tracks.filter(t => t.type !== 'video').map(t => { const said = t.words ?? t.name ?? ''; return { ...t, was: t.was ?? t.name, language: lang(t.language), forced: t.forced || (t.type === 'subtitles' && /for[cçz]|forced/i.test(said)), hi: t.hi || /\bSDH\b|\bsord[oae]?s\b|\bdeaf\b/i.test(said), commentary: t.commentary || /comment|comenta/i.test(said), keep: true, default: false }; });
+  const out = tracks.filter(t => t.type !== 'video').map(t => { const said = t.words ?? t.name ?? ''; return { ...t, was: t.was ?? t.name, language: lang(t.language), forced: t.type === 'subtitles' && (t.forced || /for[cçz]|forced/i.test(said)), hi: t.hi || /\bSDH\b|\bsord[oae]?s\b|\bdeaf\b/i.test(said), commentary: t.commentary || /comment|comenta/i.test(said), keep: true, default: false }; });
   for (const t of out) {
     t.name = nameOf(t);
     if (t.language === 'und') t.why = 'Idioma sense identificar. Escolta-la i tria.';
@@ -78,13 +78,16 @@ const at = eps => `${eps.length === 1 && /E\d+$/.test(eps[0]) ? 'l’' : ''}${ra
 export function silent(tracks) {
   const l = tracks.filter(t => t.type === 'subtitles' && !t.forced && t.lines); return l.length ? (l[0].empty ?? []).filter(e => l.every(t => t.empty?.includes(e))) : [];
 }
-const readableText = t => t.type === 'subtitles' && ['SRT', 'ASS'].includes(codec(t.codec));
+export const canPeek = t => t.type === 'subtitles' && ['SRT', 'ASS', 'PGS'].includes(codec(t.codec));
 /** Sounds and who speaks, as in server/subs.py. */
 const NOISE = /\[[^\]]+\]|\([^)]+\)|(?<=^-?\s*)[A-ZÀ-Ý][A-ZÀ-Ý .'’\d]+:/gm;
 /** The text with those parts marked. */
 const noisy = text => { const out = []; let at = 0; for (const m of text.matchAll(NOISE)) { out.push(text.slice(at, m.index), h('mark', m[0])); at = m.index + m[0].length; } return [...out, text.slice(at)]; };
-/** Some lines of a track, from its first to its last. `mark`: what marks it as a track for the deaf, when it is not. */
+/** Some lines of a track, from its first to its last, or its pictures. `mark`: what marks it as a track for the deaf, when it is not. */
 export function lines({ count, noise, rows }, mark, language) {
+  if (count && !rows.length) return [h('p.small.muted', 'No se n’ha pogut dibuixar cap.')];
+  if (rows[0]?.image) return [h('ol.drawn', rows.map(r => h('li', h('time', clock(r.t)), h('img', { src: r.image, alt: `El subtítol de ${clock(r.t)}, en imatge`, width: Math.round(r.w * .45), height: Math.round(r.h * .45) })))),
+    count > rows.length ? h('p.small.muted', 'Amb unes quantes imatges no se sap si tots són forçats: tingues en compte també quants n’hi ha.') : null].filter(Boolean);
   const deaf = noise / count >= .1;
   return [deaf ? h('p.small.hue', mark ? h('b', 'Sembla per a persones sordes. ') : null, `${num(noise)} de ${num(count)} diuen sorolls o qui parla: són les parts marcades.`) : null, deaf && mark ? h('button.btn.mark', { type: 'button', onclick: mark }, 'Marca-la com a SDH') : null,
     h('ol', { lang: language }, rows.map(r => h('li', h('time', clock(r.t)), h('span', deaf ? noisy(r.text) : r.text))))].filter(Boolean);
@@ -117,12 +120,12 @@ export function trackTable(tracks, onchange, first, peek, flac, after) {
     p.open = true; draw(); if (!p.done && !p.busy) learn(t);
   };
   const learn = async t => {
-    const p = t.peek, ep = p.ep; p.busy = true; p.done = null; p.body.replaceChildren(); p.said.textContent = 'Llegint els subtítols de la font. En un 4K pot trigar mig minut.';
+    const p = t.peek, ep = p.ep; p.busy = true; p.done = null; p.body.replaceChildren(); p.said.textContent = `Llegint els subtítols de la font. ${codec(t.codec) === 'PGS' ? 'Sol trigar uns segons.' : 'En un 4K pot trigar mig minut.'}`;
     const read = await peek(t, ep).catch(x => x); if (p.ep !== ep) return;       // another episode was chosen meanwhile
     p.busy = false; if (read instanceof Error) return p.said.replaceChildren(state('bad', read.message)); p.done = read; p.said.textContent = shown(read); fill(t);
   };
   const row = t => {
-    const i = tracks.indexOf(t), k = c => `${t.tid}:${c}`, what = t.name || `pista ${t.tid}`, holds = amount(t), say = peek && readableText(t) && !(t.lines ? !t.lines[1] : t.events === 0); if (t.peek?.open) fill(t);
+    const i = tracks.indexOf(t), k = c => `${t.tid}:${c}`, what = t.name || `pista ${t.tid}`, holds = amount(t), say = peek && canPeek(t) && !(t.lines ? !t.lines[1] : t.events === 0); if (t.peek?.open) fill(t);
     const upd = (key, v, rename) => { t[key] = v; if (key === 'default' && v) tracks.forEach(o => { if (o !== t && o.type === t.type) o.default = false; }); if (rename) key === 'language' ? t.name = nameOf(t) : renew(t); draw(); onchange?.(t); };
     const move = (d, c) => { const j = i + d; if (tracks[j]?.type !== t.type) return; [tracks[i], tracks[j]] = [tracks[j], tracks[i]]; draw(); onchange?.(); focus(k(c)); };
     const tick = (key, l, rename) => h('label.flag' + (key === 'keep' ? '' : '.chip'), { title: MEANS[key] }, h('input', { type: 'checkbox', checked: !!t[key], 'data-k': k(key), 'aria-label': `${l}: ${what}`, onchange: e => upd(key, e.target.checked, rename) }), h('span', l));
@@ -228,7 +231,7 @@ export function saved(config, tracks) {
     const m = /^(\d+):(.*)$/s.exec(l[i + 1] ?? ''), t = m && by.get(tid ?? +m[1]); if (!t) return;
     if (k === '--language') t.language = m[2]; else if (k === '--track-name') t.name = m[2]; else if (FLAG[k]) t[FLAG[k]] = /^(1|yes)$/.test(m[2]);
   });
-  read(a); for (const f of files) read(f.own, f.tid);
+  read(a); for (const f of files) read(f.own, f.tid); for (const t of out) if (t.type === 'audio') t.forced = false;
   const rank = t => t.keep ? order.indexOf(t.tid) : 1e6;
   return out.sort((x, y) => (x.type === 'subtitles') - (y.type === 'subtitles') || rank(x) - rank(y));
 }

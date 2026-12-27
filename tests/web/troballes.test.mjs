@@ -4,6 +4,13 @@ import assert from 'node:assert/strict';
 globalThis.window ??= globalThis; globalThis.Node ??= class {}; globalThis.document ??= { getElementById: () => null, createElement: () => ({}), addEventListener() {} }; globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {} });
 const { propose, jumps, carried, amount, silent, saved, recoded, exact, objects } = await import('../../web/js/sheet/nou.js');
 
+test('an audio track is never forced: the form has no box to see it or take it off', () => {
+  const [audio, subs] = propose([{ tid: 1, type: 'audio', codec: 'AC-3', language: 'spa', forced: true }, { tid: 2, type: 'subtitles', codec: 'SubRip/SRT', language: 'spa', forced: true }]);
+  assert.equal(audio.forced, false); assert.equal(subs.forced, true); assert.equal(subs.default, true);
+  const args = ['--no-video', '--audio-tracks', '1', '--no-subtitles', '--forced-display-flag', '1:1'];
+  assert.equal(saved({ mkvmerge_source_args: args, mkvmerge_extra: ['--track-order', '0:0,1:1'] }, [{ tid: 1, type: 'audio', language: 'spa', forced: true }])[0].forced, false);
+});
+
 test('a track for the deaf is known by its name in other languages', () => {
   const t = name => propose([{ tid: 1, type: 'subtitles', codec: 'SubRip/SRT', language: 'eng', name }])[0].hi;
   assert.ok(t('Inglés [Para sordos]')); assert.ok(t('English SDH')); assert.ok(!t('Inglés [Completos]'));
