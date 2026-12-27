@@ -72,8 +72,10 @@ before(async () => {
   for (const d of ['Runtime', 'Network', 'Page']) await send(d + '.enable');
 }, { timeout: 120000 });
 after(async () => {
+  // Closed from inside, the browser ends all its processes; killed, one may stay and hold the folder.
+  if (chrome?.exitCode === null && socket?.readyState === 1) { const end = new Promise(r => chrome.once('exit', r)); send('Browser.close').catch(() => {}); await Promise.race([end, wait(10000)]); }
   socket?.close(); for (const p of [chrome, server]) if (p && p.exitCode === null && p.signalCode === null) { const end = new Promise(r => p.once('exit', r)); p.kill(); await end; }
-  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  try { if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`Left in the temporary folder: ${e.message}`); }      // says nothing of the page
 });
 const see = (name, f) => test(name, { skip: !browser && !process.env.CI && 'no Chrome or Edge here', timeout: 90000 }, async t => { assert.ok(browser, 'No browser.'); await send('Page.navigate', { url: 'about:blank' }); coming.clear(); await until('location.href === "about:blank"'); faults = []; await send('Page.navigate', { url: home }); await says('El far de les hores'); await f(t); clean(); });
 
