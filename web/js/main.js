@@ -1,5 +1,5 @@
 // State, address, keyboard. The address is the truth: #/t/<title>/<episode>/<frame>, #/crops/<title>/<set>/<n>, #/mira/<title>/<episode or ->/<second>, #/nou, #/serie/<source>, #/decisions/<title>, #/audio/<id>, #/pistes/<id>, #/nas, #/configuracio; #/ is Inici and #/cel the sky
-import { h, num, pct, clock, span, heat, ask, dialog, notice, lasting, say, store, lower } from './ui.js';
+import { h, num, pct, size, clock, span, heat, ask, dialog, notice, lasting, say, store, lower } from './ui.js';
 import { get, post, stars, watch, id } from './api.js';
 import { Sky } from './sky/engine.js';
 import { Marks } from './marks.js';
@@ -7,8 +7,8 @@ import { ara, link, pending } from './sheet/ara.js';
 import { inici, views } from './sheet/inici.js';
 import { ends } from './sheet/live.js';
 import { tell } from './avis.js';
-import { titol, worstOf, plate, gallery, stageOf } from './sheet/titol.js';
-import { isFinal, unseen } from './sheet/mirar.js';
+import { titol, worstOf, plate, gallery, stageOf, cost } from './sheet/titol.js';
+import { isFinal, unseen, pairOf } from './sheet/mirar.js';
 import { Crops } from './sheet/crops.js';
 import { Player } from './player.js';
 import { nou, decisions } from './sheet/nou.js';
@@ -114,7 +114,7 @@ async function loadDetail() {
 
 // ---- sheet ----
 /** Rebuilds the sheet but keeps what the person had: scroll, focus, open details. */
-const keyOf = n => n.dataset.k ?? n.getAttribute('href') ?? n.tagName + (n.getAttribute('aria-label') ?? n.textContent), twins = (el, key) => [...el.querySelectorAll('button,a,input,summary,[tabindex]')].filter(n => keyOf(n) === key);
+const keyOf = n => n.dataset.k ?? n.getAttribute('href') ?? n.tagName + (n.getAttribute('aria-label') ?? n.textContent), twins = (el, key) => [...el.querySelectorAll('button,a,input,select,summary,[tabindex]')].filter(n => keyOf(n) === key);
 let pressed = false, waiting = false, composing = false;
 function render(fresh) {
   const el = $('sheet'); if (!snap && !form) return;
@@ -149,7 +149,16 @@ function meaning(t, set) {
   const crf = /samples_crf(\d+(?:\.\d+)?)/.exec(set.ranking)?.[1], ep = /episodes\/([^/]+)/.exec(set.dir)?.[1], e = ep && t.episodes?.find(x => x.ep === ep), c = String(crf).replace('.', ',');
   const send = async (body, done, next) => { try { await post(`/titles/${id(t.id)}/approve`, { rankingHash: set.rankingHash, ...body }); notice(done); await app.refresh(); next ? location.hash = next() : up(); } catch (x) { notice(x.message, 12000); } };
   const past = { note: 'Són d’un encode que ja no hi és.' }, said = no => ({ note: 'Ja els vas donar per bons.', no }), lost = (body, next) => async () => { try { await post(`/titles/${id(t.id)}/approve`, { rankingHash: set.rankingHash, reject: true, ...body }); await app.refresh(); notice(next); up(); } catch (x) { notice(x.message, 12000); } };
-  if (t.gone) return past; if (set.ranking === 'crops_moments') return { note: 'Són els moments que has demanat. El veredicte es dona als crops finals.' };
+  const two = pairOf(set);
+  if (two) {
+    const open = !t.gone && ['crf', 'encode'].includes(t.step) && !t.episodes?.length && !snap.active.some(a => a.titleId === t.id);      // until the encode begins, the choice can change
+    return { note: t.gone ? past.note : null, two: two.map(q => {                                   // two answers, one for each: a yes is always of one CRF
+      const s = String(q).replace('.', ','), c = cost(t, detail, q), w = c?.w, ok = t.cropsSeen && t.crf === q, can = !ok && (open || !t.gone && t.kind === 'series' && t.crf === q);
+      return { crf: s, size: w ? `${w.sign}\u00a0${size(w.all)}` : c ? `${pct(c.p.size, 0)} del vídeo` : '', ok, label: `Aprova el CRF ${s}`, yes: can ? () => send({ crf: q }, `CRF ${s} aprovat.`) : null };
+    }) };
+  }
+  if (t.gone) return past;
+  if (set.ranking === 'crops_moments') return { note: 'Són els moments que has demanat. El veredicte es dona als crops finals.' };
   if (ep) return !e ? null : e.cropsSeen ? said(lost({ ep }, `Apuntat: hi has vist pèrdua a ${ep}. El veredicte passa a «No publicar». Si canvies d’idea, torna als crops i digues-ho.`)) : { lost: set.bad, label: `No hi veig pèrdua a ${ep.replace(/^S\d+/, '')}`, no: lost({ ep }, `Apuntat: hi has vist pèrdua a ${ep}. El veredicte passa a «No publicar». Si canvies d’idea, torna als crops i digues-ho.`),
     yes: () => send({ ep }, `${ep}, crops mirats.`, () => { const next = unseen(titleOf(t.id), detail)[0]; return next ? `#/crops/${E(t.id)}/${next.i}/0` : link(t.id); }) };
   if (crf) return t.crf === +crf && t.cropsSeen || !(t.step === 'crf' || (t.kind === 'series' && t.crf === +crf)) || set.dir !== 'crops' ? null : { lost: set.bad, label: `No hi veig pèrdua: aprova el CRF ${c}`, no: lost({ crf: +crf }, `Apuntat: amb CRF ${c} hi ha pèrdua. Ara es proposa el següent més baix.`), yes: () => send({ crf: +crf }, `CRF ${c} aprovat.`) };
@@ -323,7 +332,7 @@ function help(page) {
     : page === 'crops' ? ['Com es comparen els crops', [
       h('p', 'Cada crop és el tros de la imatge on l’encode difereix més de la font, a mida real. Comencen pel que difereix més.'),
       words([['Cortina', 'A l’esquerra de la barra, la font; a la dreta, l’encode. Arrossega la barra o clica on la vols. Amb la imatge ampliada, arrossegar fora de la barra mou la imatge.'], ['Punt verd', 'Ja l’has mirat. Un cercle groc, encara no.'], ['Diferència', 'Quant canvia de mitjana cada píxel, en tant per cent de tot el que pot canviar. No diu si es nota: això ho has de veure tu.'], ['×48', 'La vista de diferència està amplificada 48 vegades. Un gris uniforme és gra; una silueta és detall perdut.'], ['Fosc', 'Zones on el VMAF és massa optimista. Mira-hi si hi ha bandes.']])],
-      keys([[['←', '→'], 'crop anterior i següent'], [['Espai'], 'alterna font i encode al mateix lloc'], [['1', '2', '3', '4'], 'manera de comparar'], [['Roda'], 'amplia i redueix'], [['+', '−'], 'amplia i redueix'], [['Maj', '←', '→', '↑', '↓'], 'mou la imatge ampliada'], [['0'], 'encaixa a la finestra'], [['Esc'], 'tanca']])]
+      keys([[['←', '→'], 'crop anterior i següent'], [['Espai'], 'alterna font i encode al mateix lloc, o els dos CRF si en compares dos'], [['1', '2', '3', '4'], 'manera de comparar'], [['Roda'], 'amplia i redueix'], [['+', '−'], 'amplia i redueix'], [['Maj', '←', '→', '↑', '↓'], 'mou la imatge ampliada'], [['0'], 'encaixa a la finestra'], [['Esc'], 'tanca']])]
     : page === 'mira' ? ['Com es mira un vídeo', [
       h('p', 'Es reprodueix el fitxer de l’encode mateix. La línia de sota diu si el que veus en difereix, i per què.'),
       words([['Barra', 'És tot el vídeo. Cada punt és un frame. Com més avall penja, més s’hi perd; a partir de VMAF 70 ja no baixa més. Els triangles grocs són els moments dels crops. Clica-hi per anar-hi.'], ['Colors', 'Blau, 95 o més: molt fidel a la font. Crema, 90 o més: també bé. Taronja, per sota de 90: s’hi pot notar. Vermell, per sota de 85: s’hi perd detall.'], ['Escena fluixa', 'Una escena amb algun frame per sota de VMAF 90. Les fletxes hi van un segon abans, perquè la vegis venir.'], ['Clic', 'Damunt la imatge, reprodueix i atura. Dos clics, pantalla completa.']])],
