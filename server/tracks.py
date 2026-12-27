@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 import shutil
 
-from . import audio, fonts, sources
+from . import audio, fit, fonts, sources
+from .app import number
 from .base import Error, digest, ident, read, require, safe, write
 
 EXT = (*audio.EXT, ".srt", ".ass", ".sup", ".mks")
@@ -271,6 +272,10 @@ def get(app, route, query):
             return sorted(rows, key=lambda row: -row["mtime"])
         case [key]:
             return detail(app, app.job(key))
+        case [key, "fit"]:
+            work = Work(app.job(key))
+            tid, ref = (number(query, name, -1) for name in ("tid", "ref"))
+            return fit.look(work.source(work.file(query.get("file", [None])[0])), tid, work.source(work.data["base"]), ref)
     raise Error(404, "Recurs de pistes desconegut.")
 
 

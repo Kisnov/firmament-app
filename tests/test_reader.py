@@ -447,6 +447,16 @@ class ReaderTests(unittest.TestCase):
         write(log, b"[01:00] SERIES DONE")
         self.assertIsNone(cut())
 
+    def test_two_crfs_on_the_same_pictures(self):
+        write(self.job / "job.json", {"crf": 20})
+        ranking = self.job / "crops/crops_pair_crf20_crf21.5.txt"
+        write(ranking, b"Header\n  2.45  dark        1.10  2.45  pair_crf20_crf21.5_3927_1a_x4_y5.png\n")
+        write(ranking.parent / "pair_crf20_crf21.5_3927_1a_x4_y5.png", b"")
+        item, = self.reader.detail(self.job)["crops"][0]["items"]
+        self.assertEqual((item["m"], item["each"], item["minute"]), (2.45, [1.1, 2.45], 65))
+        self.assertTrue(tried(self.job, 21.5))
+        self.assertFalse(tried(self.job, 21))
+
     def test_details(self):
         write(self.job / "job.json", {"crf": 20})
         write(self.job / "samples/calibrate_results.json", [{"minute": 17, "crf": 20}])

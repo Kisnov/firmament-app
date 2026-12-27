@@ -58,6 +58,52 @@ class LaunchTests(unittest.TestCase):
             self.start()
         self.launch.assert_not_called()
 
+    def pair(self):
+        rank = self.rank.with_name("crops_pair_crf20_crf21.txt")
+        write(rank, b"Ranking\n  2.45  dark  1.10  2.45  a.png\n")
+        return rank
+
+    def test_a_yes_on_two_crfs_is_only_of_one(self):
+        rank = self.pair()
+        with self.assertRaises(Error):
+            self.runs.post(self.job, "approve", dict(crf=19, rankingHash=digest(rank)))
+        self.runs.post(self.job, "approve", dict(crf=20, rankingHash=digest(rank)))
+        self.assertEqual(read(self.cfg)["crf"], 20)
+        self.assertTrue(self.runs.approved(self.job))
+        write(self.cfg, self.settings)  # the other one of the two
+        self.assertFalse(self.runs.approved(self.job))
+        write(self.results, [r for r in self.rows if r["crf"] == 20])
+        with self.assertRaises(Error):  # not measured whole
+            self.runs.post(self.job, "approve", dict(crf=21, rankingHash=digest(rank)))
+
+    def test_the_last_answer_on_a_crf_wins(self):
+        rank = self.pair()
+        own, two = (dict(crf=21, rankingHash=digest(path)) for path in (self.rank, rank))
+        self.runs.post(self.job, "approve", dict(own, reject=True))
+        self.runs.post(self.job, "approve", two)
+        self.assertTrue(self.runs.approved(self.job))
+        self.assertEqual(self.runs.rejected(self.job), set())
+        self.runs.post(self.job, "approve", dict(own, reject=True))
+        self.assertFalse(self.runs.approved(self.job))
+        self.assertEqual(self.runs.rejected(self.job), {own["rankingHash"]})
+        with self.assertRaises(Error):
+            self.runs.post(self.job, "approve", dict(two, reject=True))
+
+    def test_two_crfs_need_the_samples_of_both(self):
+        samples = self.job / "samples"
+        for sid in ("60", "300"):
+            write(samples / f"src_{sid}.mkv", b"")
+            for crf in (20, 21):
+                write(samples / f"enc_{sid}_film_crf{crf}.mkv", b"")
+        self.assertEqual(self.runs.command(self.job, "crops", dict(crfs=[21, 20])), ("pair", [str(self.job), "20", "21", "--profile", "film"]))
+        for wrong in ([20], [20, 20], [20, 21, 22], [20, 19], "20"):
+            with self.assertRaises(Error):
+                self.runs.command(self.job, "crops", dict(crfs=wrong))
+        (samples / "enc_300_film_crf21.mkv").unlink()
+        with self.assertRaises(Error) as err:
+            self.runs.command(self.job, "crops", dict(crfs=[20, 21]))
+        self.assertEqual(err.exception.status, 409)
+
     def test_a_file_in_the_way_is_named_and_left(self):
         self.approve()
         output = self.root / "sortida" / "out.mkv"

@@ -7,7 +7,7 @@ import { link } from './ara.js';
 import { analysisLog } from './nou.js';
 import { ranges } from './serie.js';
 import { go, line, verb, queued, queuedLine, nasOf } from './cua.js';
-import { isFinal, epSet, unseen } from './mirar.js';
+import { isFinal, epSet, unseen, pairOf, pairSet } from './mirar.js';
 import { retoc } from './retoc.js';
 import { talla } from './talla.js';
 import { cutNote, ready, resume as goOn } from './tallat.js';
@@ -34,7 +34,7 @@ const weight = (d, p) => { const w = d.weight; return w?.video ? { video: p.size
 /** What that figure leaves out or guesses, in words. */
 const doubt = w => w?.unknown ? `Hi falta el pes ${w.unknown === 1 ? 'd’una pista d’àudio, que no el diu' : `de ${num(w.unknown)} pistes d’àudio, que no el diuen`}.` : w?.rough ? 'Alguna pista no diu el pes exacte: és una mica més aproximat.' : null;
 /** What an encode at this CRF will take, from what its samples took: bytes and seconds. */
-function cost(t, d, crf) {
+export function cost(t, d, crf) {
   const cal = own(d), p = cal && points(cal).find(p => p.set === t.profile && p.crf === crf); if (!p) return null;
   return { p, w: weight(d, p), secs: p.cost && cal.scenes?.duration ? p.cost * cal.scenes.duration * (t.kind === 'series' ? t.expected : 1) : null };
 }
@@ -68,7 +68,7 @@ export function titol(ctx) {
     playable(ctx) || versus ? h('div.actions', playable(ctx) ? h('a.btn', { href: watch(ctx), 'data-k': 'mira' }, ep ? 'Mira l’episodi' : t.trim ? 'Mira el vídeo' : 'Mira la pel·lícula') : null,
       versus ? h('a.btn', { href: `#/crops/${E(t.id)}/final/0`, 'data-k': 'compara' }, 'Compara amb la font') : null) : null,
     sent,
-    ep ? null : snap.alerts.filter(a => a.titleId === t.id && !said.has(a.text) && !(sent && a.text.startsWith('No ha sortit cap al NAS.'))).map(a => told(a, d, a.step && film && !late ? first(t, a.step) : null)),
+    ep ? null : snap.alerts.filter(a => a.titleId === t.id && !said.has(a.text) && !(sent && a.text.startsWith('No ha sortit cap al NAS.'))).map(a => told(a, d, a.step && film && !late ? first(t, a.step) : null, seeSpots(ctx, a.spots))),
     t.stopPending && !act && ep ? h('p.note.warn', 'Hi ha un fitxer STOP a la carpeta de la sèrie. Esborra’l a mà per poder reprendre.') : null,
     vm || bytes || blind ? h('section.quality', vm ? h('p.hero', h('b', { style: { color: heat(vm.hmean) } }, num(vm.hmean, 1)), h('span', 'VMAF, mitjana harmònica', h('small', `Objectiu ${crfText(t.target ?? 95)}`))) : null,
       h('dl.facts', blind ? fact('VMAF', 'Sense mesurar', 'És 4K HDR: es jutja pels crops') : null, vm ? [fact('Pitjor 1 %', num(vm.p1, 1)), fact('Mínim', num(vm.min, 1)), app.low(sky) != null ? fact('Sota 95', pct(app.low(sky), app.low(sky) && app.low(sky) < .1 ? 1 : 0), 'dels frames') : null] : null,
@@ -159,8 +159,13 @@ export const worstOf = sky => { for (const [k, v] of cache) if (k.startsWith(sky
 
 /** When a step failed and an earlier one still waits for the person, that one goes first. */
 const first = (t, step) => { const list = t.kind === 'series' ? SERIES : STEPS, at = list.findIndex(s => s[0] === t.step); return at >= 0 && at < list.findIndex(s => s[0] === step) ? `Abans, però, et toca el pas «${list[at][1]}».` : null; };
+/** The way to the places where FFmpeg complained, once there is something to watch. */
+const seeSpots = (ctx, spots = []) => {
+  const can = spots.map(p => [p, p.ep ? ctx.title.episodes?.find(e => e.ep === p.ep) : null]).filter(([p, e]) => (!p.ep || e) && playable({ ...ctx, ep: e })).slice(0, 6);
+  return can.length ? h('div.verbs', can.map(([p, e]) => h('a.quiet', { href: watch({ ...ctx, ep: e }, p.t), 'data-k': `spot${p.ep ?? ''}${p.t}` }, `Mira ${p.ep ? `${p.ep}, ` : ''}${clock(p.t)}`))) : null;
+};
 /** What went wrong or needs an eye, what to do about it, and its log. */
-const told = (a, d, more) => h('div.note.' + a.level, h('p', a.text), a.help || more ? h('p.muted', [a.help, more].filter(Boolean).join(' ')) : null, a.logId && d?.logs.some(l => l.id === a.logId) ? h('button.quiet', { 'data-k': 'log' + a.logId, onclick: () => { const el = document.querySelector(`#sheet details[data-k="${a.logId}"]`); if (el) { el.open = true; el.scrollIntoView({ block: 'start' }); } } }, 'Obre’n el registre') : null);
+const told = (a, d, more, ways) => h('div.note.' + a.level, h('p', a.text), a.help || more ? h('p.muted', [a.help, more].filter(Boolean).join(' ')) : null, ways, a.logId && d?.logs.some(l => l.id === a.logId) ? h('button.quiet', { 'data-k': 'log' + a.logId, onclick: () => { const el = document.querySelector(`#sheet details[data-k="${a.logId}"]`); if (el) { el.open = true; el.scrollIntoView({ block: 'start' }); } } }, 'Obre’n el registre') : null);
 /** The encode of this title failed and left chunks: launching it again goes on from them. */
 const broke = (t, snap) => snap.alerts.some(a => a.titleId === t.id && a.kept);
 function steps(ctx, folded) {
@@ -202,7 +207,7 @@ const measuredOn = (t, cal) => { const n = new Set(cal.results.map(r => r.minute
 const picked = new Map();                               // titleId -> crf the person is looking at
 /** The proposal: the smallest that passes, below any CRF where the person saw loss. */
 function choice(t, d, use, app) {
-  const seen = d.crops.filter(c => c.bad && c.dir === 'crops').map(c => +/crf(\d+(?:\.\d+)?)/.exec(c.ranking)?.[1]).filter(Boolean), lost = seen.length ? Math.min(...seen) : Infinity, below = use.filter(p => p.crf < lost);
+  const seen = d.crops.filter(c => c.bad && c.dir === 'crops' && !pairOf(c)).map(c => +/crf(\d+(?:\.\d+)?)/.exec(c.ranking)?.[1]).filter(Boolean), lost = seen.length ? Math.min(...seen) : Infinity, below = use.filter(p => p.crf < lost);
   const best = below.filter(p => p.full && p.worst >= (t.target ?? 95) && p.crf >= 18).sort((a, b) => a.size - b.size)[0];
   return { best, lost, below, sel: use.find(p => p.crf === (picked.get(t.id) ?? (t.cut || broke(t, app.snap) ? t.crf : null) ?? best?.crf)) ?? below[0] ?? use[0] };       // cut half way: the one that it had. None passes: the one that comes closest
 }
@@ -248,15 +253,28 @@ function crf(ctx) {
     !sel.full ? [h('p.note.warn', `Al CRF ${n} li falten mostres per mesurar. Torna a calibrar abans d’aprovar-lo: el que ja està fet s’aprofita.`), again('Torna a calibrar')]
       : h('div.actions', set < 0 ? h('button.btn.main', { onclick: () => go(t, 'crops', { crf: sel.crf }, app) }, `Fes els crops del CRF ${n}`) : h('a.btn.main', { href: `#/crops/${E(t.id)}/${set}/0` }, `Mira els crops del CRF ${n}`), h('a.btn', { href: '#/decisions/' + E(t.id) }, 'Revisa les decisions')),
     sel.full ? h('p.muted.small', { style: { 'margin-top': '8px' } }, 'El CRF s’aprova al visor, quan has mirat els quatre crops que més difereixen.') : null,
+    twoCrfs(ctx, use.filter(p => p.full), sel),
   ];
+}
+const pairs = new Map();                                // titleId -> the two CRFs that the person wants side by side
+/** Two CRFs on the same pictures: only when asked, and only of what is already measured. */
+function twoCrfs({ title: t, detail: d, app }, use, sel) {
+  if (use.length < 2) return null;
+  const crfs = use.map(p => p.crf).sort((a, b) => a - b), i = Math.max(0, crfs.indexOf(sel.crf)), kept = pairs.get(t.id)?.filter(c => crfs.includes(c));
+  const [a, b] = kept?.length === 2 ? kept : i + 1 < crfs.length ? [crfs[i], crfs[i + 1]] : [crfs[i - 1], crfs[i]], set = pairSet(d, a, b), two = [a, b].sort((x, y) => x - y).map(crfText).join(' i ');
+  const says = c => { const q = use.find(p => p.crf === c), w = weight(d, q); return `CRF ${crfText(c)}, ${w ? `${w.sign}\u00a0${size(w.all)}` : `${pct(q.size, 0)}`}`; };
+  const pick = (mine, other, k, label) => h('select', { 'data-k': 'vs' + k, 'aria-label': label, onchange: e => { const c = +e.target.value; pairs.set(t.id, k ? [c === other ? mine : other, c] : [c, c === other ? mine : other]); app.render(); } }, crfs.map(c => h('option', { value: c, selected: c === mine }, says(c))));
+  return h('section.twocrfs', h('h3', 'Dubtes entre dos CRF?'), h('p.muted.small', 'Posa’ls a la mateixa imatge, allà on cadascun hi perd més, i canvia de l’un a l’altre.'),
+    h('div.which', pick(a, b, 0, 'Un CRF'), h('span.muted.small', 'amb'), pick(b, a, 1, 'L’altre CRF')),
+      set < 0 ? h('button.btn', { 'data-k': 'versus', onclick: () => go(t, 'crops', { crfs: [a, b] }, app) }, `Compara els CRF ${two}`) : h('a.btn', { 'data-k': 'versus', href: `#/crops/${E(t.id)}/${set}/0` }, `Mira els CRF ${two}`));
 }
 
 function extras({ title: t, detail: d, ep }) {
   const out = [], cals = d.calibrations.filter(c => c.results?.length), mine = c => !ep || (c.dir ?? '').includes(ep.ep);
   const crops = d.crops.map((c, i) => [c, i]).filter(([c]) => c.items.length && mine(c) && (ep || !/episodes\//.test(c.dir)));
-  const cropName = r => { const m = /crf(\d+(?:\.\d+)?)/.exec(r); return m ? `Mostres amb CRF ${crfText(m[1])}` : r === 'crops_moments' ? 'Moments triats' : 'Encode sencer'; };
+  const cropName = c => { const r = c.ranking, two = pairOf(c), m = /crf(\d+(?:\.\d+)?)/.exec(r); return two ? `CRF ${two.map(crfText).join(' i ')} a les mateixes imatges` : m ? `Mostres amb CRF ${crfText(m[1])}` : r === 'crops_moments' ? 'Moments triats' : 'Encode sencer'; };
   if (crops.length) out.push(h('h2', 'Crops'), h('ul.list', crops.map(([c, i]) => h('li', h('a.item', { href: `#/crops/${E(t.id)}/${i}/0` },
-    h('span.name', cropName(c.ranking)), h('span.muted', `${num(c.items.length)} comparacions, diferència màxima ${pct(Math.max(...c.items.map(x => x.m)) / 1023, 2)}`))))));
+    h('span.name', cropName(c)), h('span.muted', `${num(c.items.length)} comparacions, diferència màxima ${pct(Math.max(...c.items.map(x => x.m)) / 1023, 2)}`))))));
   if (cals.length && (t.step !== 'crf' || !cals.some(c => c.dir === '.')) && !ep) out.push(h('h2', 'Calibratge'), cals.map(c => {
     const p = points(c), th = (x, i) => h('th' + (i > 1 ? '.n' : ''), { scope: 'col' }, x);
     return [calibration(p, { chosen: p.find(q => q.set === t.profile && q.crf === t.crf) }), h('details', { 'data-k': 'cal' + c.dir }, h('summary', 'Taula'), h('div.scroll-x', h('table', h('thead', h('tr', ['Perfil', 'CRF', 'Mida', 'Pitjor mostra', 'Pitjor 1 %', 'Fosca', 'SSIMULACRA2'].map(th))),

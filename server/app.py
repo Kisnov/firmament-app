@@ -358,7 +358,7 @@ class App:
                     case ["runs", key, "stop"]:
                         with self.queue.lock:
                             result = self.runs.post(None, "stop", body, key)
-                            if result["tool"] not in ("analyze", "survey", "elsewhere", "crops", "moments") or any(i["runId"] == key for i in self.queue.data["items"]):
+                            if result["tool"] not in ("analyze", "survey", "elsewhere", "crops", "moments", "pair") or any(i["runId"] == key for i in self.queue.data["items"]):
                                 self.queue.stopped()  # the light ones run beside the queue
                             return result
                 raise Error(404, "Acció desconeguda.")

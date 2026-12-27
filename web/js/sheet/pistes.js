@@ -2,11 +2,12 @@
 import { h, num, pct, size, span, state, notice, ask, words, day } from '../ui.js';
 import { get, post, id } from '../api.js';
 import { nameOf, order, propose, readable, sourceList, trackTable, FLAGS, MEANS } from './nou.js';
+import { fitter } from './quadra.js';
+import { step } from './temps.js';
 
 const E = encodeURIComponent, MARKS = ['default', 'forced', 'hi', 'commentary', 'original'];
 const title = p => { const n = readable(p); return [n.title, n.ep].filter(Boolean).join(' '); };
 const of = p => { const n = readable(p); return n.tags || p.split('/').pop(); };
-const step = v => `${num(Math.abs(v) / 1000, 2)} s més ${v < 0 ? 'aviat' : 'tard'}`;
 const ms = v => `${v < 0 ? '−' : ''}${num(Math.abs(v))} ms`;
 const far = s => { const x = Math.abs(s); return `${x >= 60 ? span(x) : `${num(x)} s`} ${s > 0 ? 'més' : 'menys'}`; };
 const PLACE = { entrada: 'És a la carpeta entrada', sortida: 'És a la carpeta sortida', pc: 'El tens instal·lat en aquest PC', file: 'El porta' };
@@ -119,8 +120,9 @@ async function work(wid, source) {
     const go = a && (() => act(async () => { const x = await post(`${url()}/compare`, { rev: d.rev, file: f.id, tid: +a.value, ref: +b.value }); d.rev = x.rev; await post(`/audio/${id(x.compare)}/runs`, { requestId: crypto.randomUUID(), action: 'measure' }).catch(fail); location.hash = `#/audio/${E(x.compare)}`; })), compare = a && h('button.btn', { type: 'button', onclick: go }, sync?.ready ? 'Torna-ho a mesurar' : 'Fes que quadri'); fits.set(f.id, go);
     const byHand = [h('div.pairing', h('label', h('span', 'Mou-ho tants mil·lisegons'), hand), h('button.btn', { type: 'button', onclick: () => { if (!/^-?\d+$/.test(hand.value)) return fail('Escriu els mil·lisegons amb un número.'); act(() => post(`${url()}/files`, { rev: d.rev, file: f.id, ms: +hand.value })); } }, 'Mou-ho')), h('p.muted.small', 'Un número positiu fa que surti més tard. Amb 0 es deixa com està.')];
     const pair = a && h('div.pairing', h('label', h('span', 'Àudio d’aquest fitxer'), a), h('label', h('span', 'Àudio del teu'), b), sync?.ready || used ? compare : null);
-    const why = h('p.muted', !a ? its.length ? 'El teu fitxer no té cap àudio per comparar-hi. Digues tu quant s’ha de moure.' : 'No porta cap àudio i no es pot mesurar sol. Digues tu quant s’ha de moure.' : 'Compara els sons dels dos fitxers i troba sol quant s’ha de moure, i on hi ha talls.');
-    const ways = h('div.ways', !a ? [why, byHand] : sync?.ready ? [pair, byHand] : [used ? null : [why, h('div.verbs', compare, drop(f))], h('details', h('summary', 'Tria què es compara o fes-ho a mà'), h('p.muted.small', 'El millor és el mateix idioma als dos; si no, serveixen la música i els efectes.'), pair, byHand), used ? h('div.verbs', drop(f)) : null]);
+    const fit = !a && fitter(url(), f.id, mine.filter(t => t.type === 'subtitles'), rows.filter(t => t.src.file === d.base.id && t.type === 'subtitles'), sync?.ms ?? null, ms => act(() => post(`${url()}/files`, { rev: d.rev, file: f.id, ms })));
+    const why = h('p.muted', fit ? 'Compara’l amb un subtítol del teu vídeo i et proposo quant s’ha de moure.' : !a ? its.length ? 'El teu fitxer no té cap àudio per comparar-hi. Digues tu quant s’ha de moure.' : 'No porta cap àudio i no es pot mesurar sol. Digues tu quant s’ha de moure.' : 'Compara els sons dels dos fitxers i troba sol quant s’ha de moure, i on hi ha talls.');
+    const ways = h('div.ways', !a ? [why, fit, fit ? h('details', h('summary', 'Escriu-ho a mà'), byHand) : byHand] : sync?.ready ? [pair, byHand] : [used ? null : [why, h('div.verbs', compare, drop(f))], h('details', h('summary', 'Tria què es compara o fes-ho a mà'), h('p.muted.small', 'El millor és el mateix idioma als dos; si no, serveixen la música i els efectes.'), pair, byHand), used ? h('div.verbs', drop(f)) : null]);
     return h('section.file', { 'data-file': f.id }, h('h3', called(f)), h('p.muted.small.path', f.file, f.duration && d.base.duration && Math.abs(f.duration - d.base.duration) > 1 ? `. Dura ${far(f.duration - d.base.duration)} que el teu.` : null),
       sync?.ready ? [h('p', state((sync.ms != null || sync.measured || sync.edited) && !d.doubt?.some(t => t.file === f.id) ? 'ok' : 'warn', how)), h('div.verbs', sync.audio ? h('a.quiet', { href: `#/audio/${E(sync.audio)}` }, 'Mira-ho i escolta-ho') : null), h('details', { open: sync.ms == null && !sync.measured && !sync.edited }, h('summary', 'Altres maneres de quadrar-ho'), ways), letters(f), h('div.verbs', drop(f))]
         : [h('p', state(used ? 'warn' : 'idle', sync?.audio ? ['Encara no s’ha acabat de comparar. ', h('a.quiet', { href: `#/audio/${E(sync.audio)}` }, 'Mira com va')] : 'Encara no quadra amb la teva imatge.')), ways, letters(f), a ? null : h('div.verbs', drop(f))]);
