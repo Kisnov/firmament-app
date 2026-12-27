@@ -48,7 +48,7 @@ before(async () => {
   utimesSync(clip, new Date(2026, 0, 1), new Date(2026, 0, 1)); source = [statSync(clip).size, statSync(clip).mtimeMs];
   server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, stdio: ['ignore', 'pipe', 'inherit'] });
   home = await new Promise((yes, no) => { let said = ''; server.stdout.on('data', d => { said += d; const m = /http:\S+/.exec(said); if (m) yes(m[0]); }); server.on('exit', c => no(new Error(`The server ended: ${c} ${said}`))); });
-  chrome = spawn(browser, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', '--no-sandbox', '--mute-audio', '--window-size=1280,900', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore' });
+  chrome = spawn(browser, ['--force-prefers-reduced-motion', '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', '--no-sandbox', '--mute-audio', '--window-size=1280,900', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore' });
   const at = join(dir, 'profile/DevToolsActivePort'); for (let i = 0; i < 300 && !(existsSync(at) && readFileSync(at, 'utf8').includes('\n')); i++) await wait(100);
   const port = readFileSync(at, 'utf8').split('\n')[0], page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(p => p.type === 'page');
   socket = new WebSocket(page.webSocketDebuggerUrl); await new Promise(r => socket.onopen = r);
