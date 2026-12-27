@@ -13,7 +13,7 @@ const browser = [process.env.BROWSER, '/usr/bin/google-chrome', '/usr/bin/chromi
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const NEW = 'El vol del cigne (2026)';
-let dir, clip, source, server, chrome, home, socket, next = 0, faults = [];
+let dir, clip, source, server, chrome, home, socket, next = 0, faults = [], state;
 const asked = new Map(), coming = new Map();
 /** One order to the browser. */
 const send = (method, params = {}) => new Promise((yes, no) => { asked.set(++next, { yes, no }); socket.send(JSON.stringify({ id: next, method, params })); });
@@ -46,11 +46,14 @@ before(async () => {
   if (!browser) return;
   dir = mkdtempSync(join(tmpdir(), 'firmament-'));
   const made = spawnSync(PY, ['-B', '-m', 'server.demo', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }); assert.equal(made.status, 0, made.stderr);
+  // What the server keeps of this workspace: its own folder of state/, and the only thing there that is of this test. With FIRMAMENT_DATA it
+  // would be elsewhere, but then the app starts as an installed one, that asks for its programs first.
+  delete process.env.FIRMAMENT_DATA; const own = spawnSync(PY, ['-B', '-c', 'import pathlib, sys; from server.base import ident; print(ident(pathlib.Path(sys.argv[1]).resolve()))', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }).stdout.trim(); assert.match(own, /^[0-9a-f]{24}$/); state = join(REPO, 'state', own);
   // One source that can be read: two seconds, with two audio tracks. Its columns are alike from top to bottom, so nothing in it can pass for interlaced. The others of the demo are empty files.
   clip = join(dir, 'demo/entrada', NEW + '.mkv'); const ff = spawnSync(PY, ['-B', '-c', 'import common, sys; print(common.FFMPEG)'], { cwd: join(REPO, 'tools'), encoding: 'utf8' }).stdout.trim();
   const drawn = spawnSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', "nullsrc=s=640x360:r=24:d=2,format=yuv420p,geq=lum='128+80*sin((X+N*3)/20)':cb=128:cr=128", '-f', 'lavfi', '-i', 'sine=d=2', '-map', '0', '-map', '1', '-map', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'flac', '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=cat', clip], { encoding: 'utf8' }); assert.equal(drawn.status, 0, drawn.stderr);
   utimesSync(clip, new Date(2026, 0, 1), new Date(2026, 0, 1)); source = [statSync(clip).size, statSync(clip).mtimeMs];
-  server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, env: { ...process.env, FIRMAMENT_DATA: join(dir, 'data') }, stdio: ['ignore', 'pipe', 'ignore'] });
+  server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, stdio: ['ignore', 'pipe', 'ignore'] });
   home = await new Promise((yes, no) => { let said = ''; server.stdout.on('data', d => { said += d; const m = /http:\S+/.exec(said); if (m) yes(m[0]); }); server.on('exit', c => no(new Error(`The server ended: ${c} ${said}`))); });
   // Until the server has read every measurement, some scenes answer 404, and the page asks again: right, but not what is tried here.
   for (let s, i = 0; !(s = (await api('/snapshot')).sky) || s.ready < s.total; await wait(100)) assert.ok(++i < 300, 'The measurements were not read.');
@@ -75,6 +78,7 @@ after(async () => {
   // Closed from inside, the browser ends all its processes; killed, one may stay and hold the folder.
   if (chrome?.exitCode === null && socket?.readyState === 1) { const end = new Promise(r => chrome.once('exit', r)); send('Browser.close').catch(() => {}); await Promise.race([end, wait(10000)]); }
   socket?.close(); for (const p of [chrome, server]) if (p && p.exitCode === null && p.signalCode === null) { const end = new Promise(r => p.once('exit', r)); p.kill(); await end; }
+  if (state) rmSync(state, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
   try { if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`Left in the temporary folder: ${e.message}`); }      // says nothing of the page
 });
 const see = (name, f) => test(name, { skip: !browser && !process.env.CI && 'no Chrome or Edge here', timeout: 90000 }, async t => { assert.ok(browser, 'No browser.'); await send('Page.navigate', { url: 'about:blank' }); coming.clear(); await until('location.href === "about:blank"'); faults = []; await send('Page.navigate', { url: home }); await says('El far de les hores'); await f(t); clean(); });
