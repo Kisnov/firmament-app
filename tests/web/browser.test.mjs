@@ -16,7 +16,8 @@ const NEW = 'El vol del cigne (2026)';
 let dir, clip, source, server, chrome, home, socket, next = 0, faults = [], state;
 const asked = new Map();
 /** One order to the browser. */
-const send = (method, params = {}) => new Promise((yes, no) => { asked.set(++next, { yes, no }); socket.send(JSON.stringify({ id: next, method, params })); });
+const T0 = Date.now(), log = (...a) => console.log(((Date.now() - T0) / 1000).toFixed(2), ...a);
+const send = (method, params = {}) => new Promise((yes0, no) => { const t = Date.now(), yes = v => { if (Date.now() - t > 1000) log('SLOW', Date.now() - t, method, (params.expression ?? '').slice(0, 80), JSON.stringify(v).slice(0, 200)); yes0(v); }; asked.set(++next, { yes, no }); socket.send(JSON.stringify({ id: next, method, params })); });
 /** Runs in the page. */
 const run = async code => { const r = await send('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result.value; };
 async function until(code, what = code, ms = 15000) { for (const end = Date.now() + ms; Date.now() < end;) { if (await run(code)) return; await wait(100); } assert.fail(`Never came: ${what}\n${await run('location.hash + "\\n" + document.body.innerText.slice(0, 300)')}`); }
@@ -45,7 +46,7 @@ before(async () => {
   clip = join(dir, 'demo/entrada', NEW + '.mkv'); const ff = spawnSync(PY, ['-B', '-c', 'import common, sys; print(common.FFMPEG)'], { cwd: join(REPO, 'tools'), encoding: 'utf8' }).stdout.trim();
   const drawn = spawnSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', 'gradients=s=640x360:r=24:d=2:speed=0.02:seed=3', '-f', 'lavfi', '-i', 'sine=d=2', '-map', '0', '-map', '1', '-map', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'flac', '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=cat', clip], { encoding: 'utf8' }); assert.equal(drawn.status, 0, drawn.stderr);
   utimesSync(clip, new Date(2026, 0, 1), new Date(2026, 0, 1)); source = [statSync(clip).size, statSync(clip).mtimeMs];
-  server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, stdio: ['ignore', 'pipe', 'ignore'] });
+  server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, stdio: ['ignore', 'pipe', 'inherit'] });
   home = await new Promise((yes, no) => { let said = ''; server.stdout.on('data', d => { said += d; const m = /http:\S+/.exec(said); if (m) yes(m[0]); }); server.on('exit', c => no(new Error(`The server ended: ${c} ${said}`))); });
   chrome = spawn(browser, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', '--no-sandbox', '--mute-audio', '--window-size=1280,900', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore' });
   const at = join(dir, 'profile/DevToolsActivePort'); for (let i = 0; i < 300 && !(existsSync(at) && readFileSync(at, 'utf8').includes('\n')); i++) await wait(100);
@@ -54,6 +55,7 @@ before(async () => {
   socket.onmessage = ({ data }) => {
     const m = JSON.parse(data), p = m.params; if (m.id) { const a = asked.get(m.id); asked.delete(m.id); return m.error ? a.no(new Error(m.error.message)) : a.yes(m.result); }
     if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });   // a form half written, left by a test that failed
+    if (m.method === 'Network.requestWillBeSent') log('ask', p.request.url.slice(-50)); if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') log(m.method); if (/^Page/.test(m.method)) log(m.method, p.frame?.url ?? '');
     if (m.method === 'Runtime.exceptionThrown') faults.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
     if (m.method === 'Runtime.consoleAPICalled' && p.type === 'error') faults.push(p.args.map(a => a.description ?? a.value).join(' '));
     // An empty film has no picture to show.
@@ -67,7 +69,7 @@ after(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
   if (state) rmSync(state, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
 });
-const see = (name, f) => test(name, { skip: !browser && !process.env.CI && 'no Chrome or Edge here', timeout: 90000 }, async t => { assert.ok(browser, 'No browser.'); await send('Page.navigate', { url: 'about:blank' }); await until('location.href === "about:blank"'); faults = []; await send('Page.navigate', { url: home }); await says('El far de les hores'); await f(t); clean(); });
+const see = (name, f) => test(name, { skip: !browser && !process.env.CI && 'no Chrome or Edge here', timeout: 90000 }, async t => { assert.ok(browser, 'No browser.'); await send('Page.navigate', { url: 'about:blank' }); await until('location.href === "about:blank"'); faults = []; await send('Page.navigate', { url: home }); await says('El far de les hores'); log('READY', name); await f(t); clean(); log('END', name); });
 
 /** What has to be scrolled sideways: the page, or one of its panels. */
 const WIDE = `[document.documentElement, ...document.querySelectorAll('#sheet, #stage, #cinema, #bench, #plate')].filter(e => e.scrollWidth > e.clientWidth).map(e => e.id || 'page')`;
