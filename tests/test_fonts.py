@@ -38,6 +38,7 @@ class WantedTests(unittest.TestCase):
     def test_only_what_a_line_shows(self):
         self.assertEqual(self.wanted(("Default", "Hola"), ("Default", "Adéu"), ("Cartell", "Bar")), {"Gill": 2, "Matisse": 1})
         self.assertEqual(self.wanted(("Mai", r"{\p1}m 0 0 l 9 9{\p0}"), ("Mai", r"{\i1}\N\h"), ("Mai", "")), {})
+        self.assertEqual(self.wanted(("Default", r"{\p1}m 0 0{\p}Hola{\p1}m 0 0{\p\fnUn}nens")), {"Gill": 1, "Un": 1})  # empty: the drawing ends
         self.assertEqual(self.wanted(("*Cartell", "Bar"), ("No hi és", "Cau al Default")), {"Matisse": 1, "Gill": 1})
 
     def test_the_font_changes_inside_a_line(self):

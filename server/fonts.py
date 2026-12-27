@@ -51,10 +51,10 @@ def wanted(ass):
         own = base = font = styles.get(event.get("style", "").strip().lstrip("*"), plain)
         drawing, seen = False, set()
         for tags, words in re.findall(r"\{([^}]*)\}|([^{]+|\{)", event.get("text", "")):
-            for tag, value in re.findall(r"\\(fn|r|p(?=\d))([^\\]*)", tags):
+            for tag, value in re.findall(r"\\(fn|r|p(?=\d|\s*(?:\\|$)))([^\\]*)", tags):
                 value = value.strip()
                 if tag == "p":
-                    drawing = int(re.match(r"\d+", value)[0]) > 0
+                    drawing = int(re.match(r"\d*", value)[0] or 0) > 0
                 elif tag == "r":
                     font = base = styles.get(value, own)
                 else:
