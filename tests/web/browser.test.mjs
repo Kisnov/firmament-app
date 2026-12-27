@@ -81,14 +81,15 @@ const see = (name, f) => test(name, { skip: !browser && !process.env.CI && 'no C
 
 /** What has to be scrolled sideways: the page, or one of its panels. */
 const WIDE = `[document.documentElement, ...document.querySelectorAll('#sheet, #stage, #cinema, #bench, #plate')].filter(e => e.scrollWidth > e.clientWidth).map(e => e.id || 'page')`;
-see('every page opens, on a computer and on a phone, and asks nothing outside', async () => {
+see('the pages open, on a computer and on a phone, and ask nothing outside', async () => {
   const film = await title('El far de les hores'), series = await title('Cartes de Tramuntana'), cut = await title('El pont invisible');
+  // Inici also says «En marxa»: the page of the sky is known by its heading.
   const pages = [['#/', 'Et toca a tu'], ['#/cel', 'En marxa'], ['#/nou', 'Tria una font d’entrada'], ['#/nas', 'Carpeta del NAS'], ['#/configuracio', 'Els canvis es desen sols'],
     ['#/pistes', 'Quin fitxer?'], ['#/audio', 'On el vols afegir?'], [`#/t/${film.id}`, 'Cal mirar els crops finals'], [`#/descripcio/${film.id}`, 'El que només saps tu'],
     [`#/t/${series.id}`, 'Falten els crops'], [`#/t/${series.id}/S01E07`, 'S01E07'], [`#/t/${cut.id}`, 'Ha fallat l’encode'], [`#/crops/${film.id}/0/0`, 'Cortina']];
   for (const [width, height] of [[375, 812], [1280, 900]]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-    for (const [hash, text] of pages) { await go(hash); await says(text); assert.deepEqual(await run(WIDE), [], `${hash} at ${width}`); }
+    for (const [hash, text] of pages) { await go(hash); await says(text); if (hash === '#/cel') await until(`document.querySelector('h1')?.textContent === 'En marxa'`); assert.deepEqual(await run(WIDE), [], `${hash} at ${width}`); }
   }
 });
 see('a new title: from its source to what is written, and nothing is lost without asking', async () => {
