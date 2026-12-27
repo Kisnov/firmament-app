@@ -14,23 +14,28 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const NEW = 'El vol del cigne (2026)';
 let dir, clip, source, server, chrome, home, socket, next = 0, faults = [], state;
-const asked = new Map();
+const asked = new Map(), coming = new Set();
 /** One order to the browser. */
-const T0 = Date.now(), log = (...a) => console.log(((Date.now() - T0) / 1000).toFixed(2), ...a);
-const send = (method, params = {}) => new Promise((yes0, no) => { const t = Date.now(), yes = v => { if (Date.now() - t > 1000) log('SLOW', Date.now() - t, method, (params.expression ?? '').slice(0, 80), JSON.stringify(v).slice(0, 200)); yes0(v); }; asked.set(++next, { yes, no }); socket.send(JSON.stringify({ id: next, method, params })); });
+const send = (method, params = {}) => new Promise((yes, no) => { asked.set(++next, { yes, no }); socket.send(JSON.stringify({ id: next, method, params })); });
 /** Runs in the page. */
 const run = async code => { const r = await send('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result.value; };
 async function until(code, what = code, ms = 15000) { for (const end = Date.now() + ms; Date.now() < end;) { if (await run(code)) return; await wait(100); } assert.fail(`Never came: ${what}\n${await run('location.hash + "\\n" + document.body.innerText.slice(0, 300)')}`); }
 const says = text => until(`document.body?.innerText?.includes(${JSON.stringify(text)})`, text);
 const go = hash => run(`void (location.hash = ${JSON.stringify(hash)})`);
+/** Nothing on its way and nothing drawn again for a quarter of a second: a person does not press in the instant in which a picture comes. */
+async function settled() {
+  for (const end = Date.now() + 10000; Date.now() < end;) {
+    if (await run(`new Promise(r => { let n = 0; const o = new MutationObserver(() => n++); o.observe(document.body, { subtree: true, childList: true, attributes: true }); setTimeout(() => { o.disconnect(); r(!n); }, 250); })`) && !coming.size) return;
+  }
+}
 /** A real click, where the element is: one that is covered or out of sight does not get it. */
 async function click(find) {
-  await until(`!!(${find})`, find);
+  await until(`!!(${find})`, find); await settled();
   const [x, y] = await run(`(() => { const e = ${find}; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
   for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
 }
 const button = text => `[...document.querySelectorAll('button,a')].find(e => e.offsetParent && e.textContent.trim() === ${JSON.stringify(text)})`;
-const CODE = { Escape: 27, Tab: 9, ArrowRight: 39 }, key = async k => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: CODE[k] }); };
+const CODE = { Escape: 27, Tab: 9, ArrowRight: 39 }, key = async k => { await settled(); for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: CODE[k] }); };
 const api = async path => (await fetch(home + 'api/v1' + path)).json();
 const title = async name => (await api('/snapshot')).titles.find(t => t.name === name);
 /** Everything that a page may not do, in any test. */
@@ -41,13 +46,16 @@ before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'firmament-'));
   const made = spawnSync(PY, ['-B', '-m', 'server.demo', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }); assert.equal(made.status, 0, made.stderr);
   // What the server keeps of this workspace: its own folder of state/, and the only thing there that is of this test.
-  state = join(REPO, 'state', spawnSync(PY, ['-B', '-c', 'import pathlib, sys; from server.base import ident; print(ident(pathlib.Path(sys.argv[1]).resolve()))', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }).stdout.trim()); assert.match(state, /[0-9a-f]{24}$/);
+  const own = spawnSync(PY, ['-B', '-c', 'import pathlib, sys; from server.base import ident; print(ident(pathlib.Path(sys.argv[1]).resolve()))', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }).stdout.trim(); assert.match(own, /^[0-9a-f]{24}$/); state = join(REPO, 'state', own);
   // One source that can be read: two seconds, with two audio tracks. The others of the demo are empty files.
   clip = join(dir, 'demo/entrada', NEW + '.mkv'); const ff = spawnSync(PY, ['-B', '-c', 'import common, sys; print(common.FFMPEG)'], { cwd: join(REPO, 'tools'), encoding: 'utf8' }).stdout.trim();
   const drawn = spawnSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', 'gradients=s=640x360:r=24:d=2:speed=0.02:seed=3', '-f', 'lavfi', '-i', 'sine=d=2', '-map', '0', '-map', '1', '-map', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'flac', '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=cat', clip], { encoding: 'utf8' }); assert.equal(drawn.status, 0, drawn.stderr);
   utimesSync(clip, new Date(2026, 0, 1), new Date(2026, 0, 1)); source = [statSync(clip).size, statSync(clip).mtimeMs];
-  server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, stdio: ['ignore', 'pipe', 'inherit'] });
+  server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, stdio: ['ignore', 'pipe', 'ignore'] });
   home = await new Promise((yes, no) => { let said = ''; server.stdout.on('data', d => { said += d; const m = /http:\S+/.exec(said); if (m) yes(m[0]); }); server.on('exit', c => no(new Error(`The server ended: ${c} ${said}`))); });
+  // Until the server has read every measurement, some scenes answer 404, and the page asks again: right, but not what is tried here.
+  for (let s, i = 0; !(s = (await api('/snapshot')).sky) || s.ready < s.total; await wait(100)) assert.ok(++i < 300, 'The measurements were not read.');
+  // Without motion the sky is drawn once for each change: a computer without a graphics card (GitHub's) needs seconds for a whole flight.
   chrome = spawn(browser, ['--force-prefers-reduced-motion', '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', '--no-sandbox', '--mute-audio', '--window-size=1280,900', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore' });
   const at = join(dir, 'profile/DevToolsActivePort'); for (let i = 0; i < 300 && !(existsSync(at) && readFileSync(at, 'utf8').includes('\n')); i++) await wait(100);
   const port = readFileSync(at, 'utf8').split('\n')[0], page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(p => p.type === 'page');
@@ -55,9 +63,9 @@ before(async () => {
   socket.onmessage = ({ data }) => {
     const m = JSON.parse(data), p = m.params; if (m.id) { const a = asked.get(m.id); asked.delete(m.id); return m.error ? a.no(new Error(m.error.message)) : a.yes(m.result); }
     if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });   // a form half written, left by a test that failed
-    if (m.method === 'Network.requestWillBeSent') log('ask', p.request.url.slice(-50)); if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') log(m.method); if (/^Page/.test(m.method)) log(m.method, p.frame?.url ?? '');
     if (m.method === 'Runtime.exceptionThrown') faults.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
     if (m.method === 'Runtime.consoleAPICalled' && p.type === 'error') faults.push(p.args.map(a => a.description ?? a.value).join(' '));
+    if (m.method === 'Network.requestWillBeSent') coming.add(p.requestId); if (/^Network.loading(Finished|Failed)$/.test(m.method)) coming.delete(p.requestId);
     // An empty film has no picture to show.
     if (m.method === 'Network.responseReceived' && p.response.status >= 400 && !/\/poster\?/.test(p.response.url)) faults.push(`${p.response.status} ${p.response.url}`);
     if (m.method === 'Network.requestWillBeSent' && !/^(data|blob):/.test(p.request.url) && !p.request.url.startsWith(home)) faults.push(`Asked outside: ${p.request.url}`);
@@ -69,7 +77,7 @@ after(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
   if (state) rmSync(state, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
 });
-const see = (name, f) => test(name, { skip: !browser && !process.env.CI && 'no Chrome or Edge here', timeout: 90000 }, async t => { assert.ok(browser, 'No browser.'); await send('Page.navigate', { url: 'about:blank' }); await until('location.href === "about:blank"'); faults = []; await send('Page.navigate', { url: home }); await says('El far de les hores'); log('READY', name); await f(t); clean(); log('END', name); });
+const see = (name, f) => test(name, { skip: !browser && !process.env.CI && 'no Chrome or Edge here', timeout: 90000 }, async t => { assert.ok(browser, 'No browser.'); await send('Page.navigate', { url: 'about:blank' }); coming.clear(); await until('location.href === "about:blank"'); faults = []; await send('Page.navigate', { url: home }); await says('El far de les hores'); await f(t); clean(); });
 
 /** What has to be scrolled sideways: the page, or one of its panels. */
 const WIDE = `[document.documentElement, ...document.querySelectorAll('#sheet, #stage, #cinema, #bench, #plate')].filter(e => e.scrollWidth > e.clientWidth).map(e => e.id || 'page')`;
@@ -95,7 +103,7 @@ see('a new title: from its source to what is written, and nothing is lost withou
 see('a CRF is approved by a person, and only after its crops were seen', async () => {
   const t = await title('Òrbita de sal'), yes = `[...document.querySelectorAll('#stage button')].find(e => e.textContent.includes('aprova el CRF 19'))`;
   await go(`#/crops/${t.id}/0/0`); await until(`${yes}?.disabled`); await click(yes); assert.equal((await title(t.name)).crf, null);
-  for (let i = 0; i < 12 && await run(`${yes}.disabled`); i++) { await key('ArrowRight'); await wait(50); }
+  for (let i = 0; i < 12 && await run(`${yes}.disabled`); i++) { await key('ArrowRight'); }
   assert.equal((await title(t.name)).crf, null, 'Looking is not approving.');
   await click(yes); await says('CRF 19 aprovat'); const now = await title(t.name); assert.equal(now.crf, 19); assert.equal(now.cropsSeen, true);
 });
