@@ -100,7 +100,7 @@ def build(root, audio=False):
     write(cal / "job.json", dict(read(cal / "job.json"), crf=None))
     picks = [dict(t=m*60, role=r, kbps=kb, luma=l, si=40, ti=20, score=.8)
              for m, r, kb, l in [(4, "moviment", 24500, 82), (27, "detall", 20100, 99), (58, "fosca", 8000, 23)]]
-    write(cal / "samples/scenes.json", dict(picks=picks, duration=5400, step=60, seconds=60, n=3,
+    write(cal / "samples/scenes.json", dict(source=cal.name + ".mkv", picks=picks, duration=5400, step=60, seconds=60, n=3,
                                           kbps=[10000+round(5000*math.sin(i)) for i in range(90)]))
     rows = []
     for crf in (18, 19, 20, 21):
@@ -123,7 +123,7 @@ def build(root, audio=False):
     write(failed / "auto.log", b"[15:20:01] ERROR: encode failed, stopping\n")
     cut = jobs / "La vall dels ecos"
     film(cut)
-    write(cut / "samples/scenes.json", read(cal / "samples/scenes.json"))
+    write(cut / "samples/scenes.json", dict(read(cal / "samples/scenes.json"), source=cut.name + ".mkv"))
     write(cut / "samples/calibrate_results.json", rows)
     crops(cut, "crops_samples_crf19", 12)
     write(cut / "encode.log", b"[23:10:02] Source film: 24 fps, first frame 0s, 6 chunks x 21600 frames\n[01:02:44] Chunk 4/6: frames 64800-86399\n")

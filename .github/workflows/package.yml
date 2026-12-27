@@ -65,7 +65,7 @@ jobs:
           ls -l dist "$RUNNER_TEMP/file"
       - name: What a person installs by hand on Linux
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends mkvtoolnix
+        run: bash packaging/packages.sh mkvtoolnix
       - name: Try it from nothing
         run: '"$PY" -B packaging/smoke.py "$RUNNER_TEMP"/file/* "$RUNNER_TEMP/prova"'
       - name: Tests
