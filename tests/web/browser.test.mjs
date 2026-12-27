@@ -14,12 +14,12 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const NEW = 'El vol del cigne (2026)';
 let dir, clip, source, server, chrome, home, socket, next = 0, faults = [], state;
-const asked = new Map(), coming = new Set();
+const asked = new Map(), coming = new Map();
 /** One order to the browser. */
 const send = (method, params = {}) => new Promise((yes, no) => { asked.set(++next, { yes, no }); socket.send(JSON.stringify({ id: next, method, params })); });
 /** Runs in the page. */
 const run = async code => { const r = await send('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text); return r.result.value; };
-async function until(code, what = code, ms = 15000) { for (const end = Date.now() + ms; Date.now() < end;) { if (await run(code)) return; await wait(100); } assert.fail(`Never came: ${what}\n${await run('location.hash + "\\n" + document.body.innerText.slice(0, 300)')}`); }
+async function until(code, what = code, ms = 15000) { for (const end = Date.now() + ms; Date.now() < end;) { if (await run(code)) return; await wait(100); } assert.fail(`Never came: ${what}\nStill on its way: ${[...coming.values()].join(' ') || 'nothing'}. Wrong: ${faults.join(' ') || 'nothing'}\n${await run('location.hash + "\\n" + document.body.innerText.slice(0, 300)')}`); }
 const says = text => until(`document.body?.innerText?.includes(${JSON.stringify(text)})`, text);
 const go = hash => run(`void (location.hash = ${JSON.stringify(hash)})`);
 /** Nothing on its way and nothing drawn again for a quarter of a second: a person does not press in the instant in which a picture comes. */
@@ -30,8 +30,8 @@ async function settled() {
 }
 /** A real click, where the element is: one that is covered or out of sight does not get it. */
 async function click(find) {
-  await until(`!!(${find})`, find); await settled();
-  const [x, y] = await run(`(() => { const e = ${find}; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  await until(`!!(${find})`, find); await settled(); await run(`${find}.scrollIntoView({ block: 'center' })`); await settled();
+  const [x, y, on] = await run(`(() => { const e = ${find}, r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2, on = document.elementFromPoint(x, y); return [x, y, e.contains(on) || on?.contains(e) || on?.outerHTML.slice(0, 200)]; })()`); assert.equal(on, true, `Covered: ${find}`);
   for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
 }
 const button = text => `[...document.querySelectorAll('button,a')].find(e => e.offsetParent && e.textContent.trim() === ${JSON.stringify(text)})`;
@@ -47,9 +47,9 @@ before(async () => {
   const made = spawnSync(PY, ['-B', '-m', 'server.demo', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }); assert.equal(made.status, 0, made.stderr);
   // What the server keeps of this workspace: its own folder of state/, and the only thing there that is of this test.
   const own = spawnSync(PY, ['-B', '-c', 'import pathlib, sys; from server.base import ident; print(ident(pathlib.Path(sys.argv[1]).resolve()))', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }).stdout.trim(); assert.match(own, /^[0-9a-f]{24}$/); state = join(REPO, 'state', own);
-  // One source that can be read: two seconds, with two audio tracks. The others of the demo are empty files.
+  // One source that can be read: two seconds, with two audio tracks. Its columns are alike from top to bottom, so nothing in it can pass for interlaced. The others of the demo are empty files.
   clip = join(dir, 'demo/entrada', NEW + '.mkv'); const ff = spawnSync(PY, ['-B', '-c', 'import common, sys; print(common.FFMPEG)'], { cwd: join(REPO, 'tools'), encoding: 'utf8' }).stdout.trim();
-  const drawn = spawnSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', 'gradients=s=640x360:r=24:d=2:speed=0.02:seed=3', '-f', 'lavfi', '-i', 'sine=d=2', '-map', '0', '-map', '1', '-map', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'flac', '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=cat', clip], { encoding: 'utf8' }); assert.equal(drawn.status, 0, drawn.stderr);
+  const drawn = spawnSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', "nullsrc=s=640x360:r=24:d=2,format=yuv420p,geq=lum='128+80*sin((X+N*3)/20)':cb=128:cr=128", '-f', 'lavfi', '-i', 'sine=d=2', '-map', '0', '-map', '1', '-map', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'flac', '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=cat', clip], { encoding: 'utf8' }); assert.equal(drawn.status, 0, drawn.stderr);
   utimesSync(clip, new Date(2026, 0, 1), new Date(2026, 0, 1)); source = [statSync(clip).size, statSync(clip).mtimeMs];
   server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, stdio: ['ignore', 'pipe', 'ignore'] });
   home = await new Promise((yes, no) => { let said = ''; server.stdout.on('data', d => { said += d; const m = /http:\S+/.exec(said); if (m) yes(m[0]); }); server.on('exit', c => no(new Error(`The server ended: ${c} ${said}`))); });
@@ -65,7 +65,7 @@ before(async () => {
     if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true });   // a form half written, left by a test that failed
     if (m.method === 'Runtime.exceptionThrown') faults.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
     if (m.method === 'Runtime.consoleAPICalled' && p.type === 'error') faults.push(p.args.map(a => a.description ?? a.value).join(' '));
-    if (m.method === 'Network.requestWillBeSent') coming.add(p.requestId); if (/^Network.loading(Finished|Failed)$/.test(m.method)) coming.delete(p.requestId);
+    if (m.method === 'Network.requestWillBeSent') coming.set(p.requestId, p.request.url); if (/^Network.loading(Finished|Failed)$/.test(m.method)) coming.delete(p.requestId);
     // An empty film has no picture to show.
     if (m.method === 'Network.responseReceived' && p.response.status >= 400 && !/\/poster\?/.test(p.response.url)) faults.push(`${p.response.status} ${p.response.url}`);
     if (m.method === 'Network.requestWillBeSent' && !/^(data|blob):/.test(p.request.url) && !p.request.url.startsWith(home)) faults.push(`Asked outside: ${p.request.url}`);

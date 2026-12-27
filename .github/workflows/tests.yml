@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -43,4 +43,4 @@ jobs:
         run: echo skipped
       - name: Tests of the page  # some of them in the runner's own Chrome
         run: |
-          for i in $(seq 12); do PY=python node --test tests/web/browser.test.mjs > o.txt 2>&1 && echo "$i ok $(grep duration_ms o.txt)" || { echo "$i FAILED"; cat o.txt; }; grep SLOW o.txt || true; done
+          for i in $(seq 25); do PY=python node --test tests/web/browser.test.mjs > o.txt 2>&1 && echo "$i ok $(grep duration_ms o.txt)" || { echo "$i FAILED"; cat o.txt; }; grep SLOW o.txt || true; done
