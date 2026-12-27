@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -35,9 +35,11 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             choco install ffmpeg mkvtoolnix -y --no-progress
           else
-            sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ffmpeg mkvtoolnix
+            bash packaging/packages.sh ffmpeg mkvtoolnix
           fi
       - name: Modules of the page  # through stdin: with a file name, Node does not see the errors of a module
         run: git ls-files 'web/js/*.js' | while read -r file; do node --input-type=module --check < "$file" || { echo "$file"; exit 1; }; done
       - name: Tests
         run: python -B -m unittest discover -s tests
+      - name: Tests of the page  # some of them in the runner's own Chrome
+        run: PY=python node --test tests/web/*.mjs
