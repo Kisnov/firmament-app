@@ -10,7 +10,7 @@ reviews:
   review_status: true
   collapse_walkthrough: true
   auto_review:
-    enabled: true
+    enabled: false  # `@coderabbitai review` asks for one, on the PRs that need it
     drafts: false
   path_instructions:
     - path: "**/*"
