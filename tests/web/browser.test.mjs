@@ -13,7 +13,7 @@ const browser = [process.env.BROWSER, '/usr/bin/google-chrome', '/usr/bin/chromi
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 const NEW = 'El vol del cigne (2026)';
-let dir, clip, source, server, chrome, home, socket, next = 0, faults = [], state;
+let dir, clip, source, server, chrome, home, socket, next = 0, faults = [];
 const asked = new Map(), coming = new Map();
 /** One order to the browser. */
 const send = (method, params = {}) => new Promise((yes, no) => { asked.set(++next, { yes, no }); socket.send(JSON.stringify({ id: next, method, params })); });
@@ -27,6 +27,7 @@ async function settled() {
   for (const end = Date.now() + 10000; Date.now() < end;) {
     if (await run(`new Promise(r => { let n = 0; const o = new MutationObserver(() => n++); o.observe(document.body, { subtree: true, childList: true, attributes: true }); setTimeout(() => { o.disconnect(); r(!n); }, 250); })`) && !coming.size) return;
   }
+  assert.fail(`The page is never still. On its way: ${[...coming.values()].join(' ') || 'nothing'}`);
 }
 /** A real click, where the element is: one that is covered or out of sight does not get it. */
 async function click(find) {
@@ -45,18 +46,16 @@ before(async () => {
   if (!browser) return;
   dir = mkdtempSync(join(tmpdir(), 'firmament-'));
   const made = spawnSync(PY, ['-B', '-m', 'server.demo', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }); assert.equal(made.status, 0, made.stderr);
-  // What the server keeps of this workspace: its own folder of state/, and the only thing there that is of this test.
-  const own = spawnSync(PY, ['-B', '-c', 'import pathlib, sys; from server.base import ident; print(ident(pathlib.Path(sys.argv[1]).resolve()))', join(dir, 'demo')], { cwd: REPO, encoding: 'utf8' }).stdout.trim(); assert.match(own, /^[0-9a-f]{24}$/); state = join(REPO, 'state', own);
   // One source that can be read: two seconds, with two audio tracks. Its columns are alike from top to bottom, so nothing in it can pass for interlaced. The others of the demo are empty files.
   clip = join(dir, 'demo/entrada', NEW + '.mkv'); const ff = spawnSync(PY, ['-B', '-c', 'import common, sys; print(common.FFMPEG)'], { cwd: join(REPO, 'tools'), encoding: 'utf8' }).stdout.trim();
   const drawn = spawnSync(ff, ['-v', 'error', '-f', 'lavfi', '-i', "nullsrc=s=640x360:r=24:d=2,format=yuv420p,geq=lum='128+80*sin((X+N*3)/20)':cb=128:cr=128", '-f', 'lavfi', '-i', 'sine=d=2', '-map', '0', '-map', '1', '-map', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'flac', '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=cat', clip], { encoding: 'utf8' }); assert.equal(drawn.status, 0, drawn.stderr);
   utimesSync(clip, new Date(2026, 0, 1), new Date(2026, 0, 1)); source = [statSync(clip).size, statSync(clip).mtimeMs];
-  server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, stdio: ['ignore', 'pipe', 'ignore'] });
+  server = spawn(PY, ['-B', '-m', 'server', '--root', join(dir, 'demo'), '--port', '0', '--no-browser'], { cwd: REPO, env: { ...process.env, FIRMAMENT_DATA: join(dir, 'data') }, stdio: ['ignore', 'pipe', 'ignore'] });
   home = await new Promise((yes, no) => { let said = ''; server.stdout.on('data', d => { said += d; const m = /http:\S+/.exec(said); if (m) yes(m[0]); }); server.on('exit', c => no(new Error(`The server ended: ${c} ${said}`))); });
   // Until the server has read every measurement, some scenes answer 404, and the page asks again: right, but not what is tried here.
   for (let s, i = 0; !(s = (await api('/snapshot')).sky) || s.ready < s.total; await wait(100)) assert.ok(++i < 300, 'The measurements were not read.');
   // Without motion the sky is drawn once for each change: a computer without a graphics card (GitHub's) needs seconds for a whole flight.
-  chrome = spawn(browser, ['--force-prefers-reduced-motion', '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', '--no-sandbox', '--mute-audio', '--window-size=1280,900', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore' });
+  chrome = spawn(browser, ['--force-prefers-reduced-motion', '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(dir, 'profile')}`, '--no-first-run', ...process.env.CI ? ['--no-sandbox'] : [], '--mute-audio', '--window-size=1280,900', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore' });
   const at = join(dir, 'profile/DevToolsActivePort'); for (let i = 0; i < 300 && !(existsSync(at) && readFileSync(at, 'utf8').includes('\n')); i++) await wait(100);
   const port = readFileSync(at, 'utf8').split('\n')[0], page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(p => p.type === 'page');
   socket = new WebSocket(page.webSocketDebuggerUrl); await new Promise(r => socket.onopen = r);
@@ -75,7 +74,6 @@ before(async () => {
 after(async () => {
   socket?.close(); for (const p of [chrome, server]) if (p && p.exitCode === null && p.signalCode === null) { const end = new Promise(r => p.once('exit', r)); p.kill(); await end; }
   if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
-  if (state) rmSync(state, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
 });
 const see = (name, f) => test(name, { skip: !browser && !process.env.CI && 'no Chrome or Edge here', timeout: 90000 }, async t => { assert.ok(browser, 'No browser.'); await send('Page.navigate', { url: 'about:blank' }); coming.clear(); await until('location.href === "about:blank"'); faults = []; await send('Page.navigate', { url: home }); await says('El far de les hores'); await f(t); clean(); });
 
@@ -101,10 +99,11 @@ see('a new title: from its source to what is written, and nothing is lost withou
   const now = statSync(clip); assert.deepEqual([now.size, now.mtimeMs], source, 'The source was touched.');
 });
 see('a CRF is approved by a person, and only after its crops were seen', async () => {
-  const t = await title('Òrbita de sal'), yes = `[...document.querySelectorAll('#stage button')].find(e => e.textContent.includes('aprova el CRF 19'))`;
-  await go(`#/crops/${t.id}/0/0`); await until(`${yes}?.disabled`); await click(yes); assert.equal((await title(t.name)).crf, null);
-  for (let i = 0; i < 12 && await run(`${yes}.disabled`); i++) { await key('ArrowRight'); }
-  assert.equal((await title(t.name)).crf, null, 'Looking is not approving.');
+  // Two CRFs on the same pictures: each one asks for its own.
+  const t = await title('Òrbita de sal'), of = crf => `[...document.querySelectorAll('#stage button')].find(e => e.textContent === 'Aprova el CRF ${crf}')`, yes = of(19), other = of(20);
+  await go(`#/crops/${t.id}/0/0`); await until(`${yes}?.disabled && ${other}?.disabled`); await click(yes); assert.equal((await title(t.name)).crf, null);
+  await click(button('CRF 19')); for (let i = 0; i < 12 && await run(`${yes}.disabled`); i++) await key('ArrowRight');
+  assert.equal(await run(`${other}.disabled`), true, 'What was seen of one says nothing of the other.'); assert.equal((await title(t.name)).crf, null, 'Looking is not approving.');
   await click(yes); await says('CRF 19 aprovat'); const now = await title(t.name); assert.equal(now.crf, 19); assert.equal(now.cropsSeen, true);
 });
 see('loss seen in the final crops says not to publish', async () => {
